@@ -344,6 +344,14 @@ public class SchemaExtractorRequestDto {
     }
 
     @Nonnull
+    public Boolean getCalculateDistinctTriples() {
+        if (calculateDistinctTriples == null) {
+            calculateDistinctTriples = Boolean.TRUE;
+        }
+        return calculateDistinctTriples;
+    }
+
+    @Nonnull
     public Long getSampleLimitForInstanceNamespacesCalculation() {
         if (sampleLimitForInstanceNamespacesCalculation == null) {
             sampleLimitForInstanceNamespacesCalculation = 1000L;
