@@ -14,7 +14,11 @@ import org.springframework.stereotype.Service;
 
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 
 @Service
 public class ObjectConversionService {
@@ -41,6 +45,25 @@ public class ObjectConversionService {
             e.printStackTrace();
         }
         return null;
+    }
+
+    /**
+     * Serializes the object as pretty-printed UTF-8 JSON straight to the file, without building the whole JSON
+     * in memory first. Use this for large results: a JSON String is limited by the JVM to ~1 billion characters
+     * (~2 billion if it contains only Latin-1 characters), and a big schema can exceed that.
+     * The JSON is first written to a temporary file next to the target and moved in place only when complete,
+     * so a failed write never leaves a truncated file under the target name.
+     */
+    public void writeJsonToFile(@Nonnull Object object, @Nonnull Path file) throws IOException {
+        ObjectMapper mapper = new ObjectMapper();
+        mapper.setSerializationInclusion(Include.NON_NULL);
+        Path tempFile = file.resolveSibling(file.getFileName() + ".part");
+        try {
+            mapper.writerWithDefaultPrettyPrinter().writeValue(tempFile.toFile(), object);
+            Files.move(tempFile, file, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(tempFile);
+        }
     }
 
     @Nullable

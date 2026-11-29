@@ -17,7 +17,10 @@ import org.apache.commons.lang3.BooleanUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -30,6 +33,7 @@ import javax.ws.rs.core.MediaType;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -55,6 +59,7 @@ public class SchemaExtractorControllerV2 {
     private static final String SCHEMA_EXTRACT_MESSAGE_END = "Completed JSON schema extraction in %s from the specified endpoint with parameters %s";
     private static final String SCHEMA_EXTRACT_MESSAGE_ERROR = "The schema extraction process encountered errors/warnings/notes, please check the messages log file";
     private static final String SCHEMA_EXTRACT_MESSAGE_SAVED_FILE = "JSON schema saved in the file %s";
+    private static final String SCHEMA_EXTRACT_MESSAGE_SAVE_FAILED = "Cannot save the JSON schema to the file %s";
     private static final String SCHEMA_EXTRACT_MESSAGE_FULL_PARAMETERS = "Schema extraction parameters %s";
 
     private static final String SCHEMA_BUILD_PARAMETERS = "Request %s - Starting to build request parameters";
@@ -88,7 +93,7 @@ public class SchemaExtractorControllerV2 {
                     schema = @io.swagger.v3.oas.annotations.media.Schema(implementation = lv.lumii.obis.schema.model.v2.Schema.class)))
     )
     @SuppressWarnings("unused")
-    public String buildFullSchemaFromEndpointV2(@Validated @ModelAttribute @ParameterObject @Nonnull SchemaExtractorRequestNew request,
+    public ResponseEntity<Resource> buildFullSchemaFromEndpointV2(@Validated @ModelAttribute @ParameterObject @Nonnull SchemaExtractorRequestNew request,
                                                 @RequestParam(value = "includedClassesFile", required = false)
                                                 @Parameter(description = "Valid CSV file with the list of included classes. To be used, if the created schema is to be restricted to the explicitly listed classes. " +
                                                         "If not specified, all classes will be analyzed.") MultipartFile includedClassesCsvFile,
@@ -112,7 +117,7 @@ public class SchemaExtractorControllerV2 {
         }
     }
 
-    private String processBuildFullSchemaRequest(@Nonnull SchemaExtractorRequestDto requestDto, @Nullable MultipartFile includedClassesCsvFile,
+    private ResponseEntity<Resource> processBuildFullSchemaRequest(@Nonnull SchemaExtractorRequestDto requestDto, @Nullable MultipartFile includedClassesCsvFile,
                                                  @Nullable MultipartFile includedPropertiesCsvFile, @Nullable MultipartFile namespacePrefixFile,
                                                  @Nullable Boolean saveConfig) {
         log.info(String.format(SCHEMA_BUILD_PARAMETERS, requestDto.getCorrelationId()));
@@ -160,10 +165,10 @@ public class SchemaExtractorControllerV2 {
             }
 
             // 7. Build the schema from the endpoint and Save the result JSON schema in file
-            String resultSchema = extractSchema(requestDto);
+            Path resultSchemaFile = extractSchema(requestDto);
 
-            // 8. Return the result JSON schema
-            return resultSchema;
+            // 8. Return the result JSON schema, streamed from the saved file
+            return jsonFileResponse(resultSchemaFile);
 
         } catch (SparqlEndpointException e) {
             log.error(e.getMessage());
@@ -181,7 +186,7 @@ public class SchemaExtractorControllerV2 {
                     schema = @io.swagger.v3.oas.annotations.media.Schema(implementation = lv.lumii.obis.schema.model.v2.Schema.class)))
     )
     @SuppressWarnings("unused")
-    public String buildFullSchemaFromEndpointV2FromConfigFile(
+    public ResponseEntity<Resource> buildFullSchemaFromEndpointV2FromConfigFile(
             @RequestParam(value = "configurationFile")
             @Parameter(description = "Configuration YAML file") MultipartFile configurationFile) {
 
@@ -218,9 +223,9 @@ public class SchemaExtractorControllerV2 {
         try (ExtractionLog ignored = ExtractionLog.start(requestDto.getEndpointUrl(), requestDto.getGraphName())) {
             try {
                 // 4. Build the schema from the endpoint and Save the result JSON schema in file
-                String resultSchema = extractSchema(requestDto);
-                // 5. Return the result JSON schema
-                return resultSchema;
+                Path resultSchemaFile = extractSchema(requestDto);
+                // 5. Return the result JSON schema, streamed from the saved file
+                return jsonFileResponse(resultSchemaFile);
             } catch (SparqlEndpointException e) {
                 log.error(e.getMessage());
                 throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, e.getMessage(), e);
@@ -231,7 +236,13 @@ public class SchemaExtractorControllerV2 {
         }
     }
 
-    private String extractSchema(@Nonnull SchemaExtractorRequestDto requestDto) {
+    /**
+     * Extracts the schema and saves it to the file {@code <correlationId>.json}, returning that file.
+     * The JSON is streamed to the file rather than built as one String: a large schema can exceed the JVM String size
+     * limit (~1 billion characters), which would lose the whole extraction result.
+     */
+    @Nonnull
+    private Path extractSchema(@Nonnull SchemaExtractorRequestDto requestDto) {
         log.info(String.format(SCHEMA_EXTRACT_MESSAGE_START, requestDto.printMainParameters()));
         LocalDateTime startTime = LocalDateTime.now();
 
@@ -247,19 +258,38 @@ public class SchemaExtractorControllerV2 {
         schema.setStartTime(dateTimeFormatter.format(startTime));
         schema.setEndTime(dateTimeFormatter.format(endTime));
 
-        String resultSchema = objectConversionService.getJsonFromObject(schema);
-        if (resultSchema != null) {
-            String fileName = requestDto.getCorrelationId() + ".json";
-            writeDataToFile(fileName, resultSchema);
-            log.info(String.format(SCHEMA_EXTRACT_MESSAGE_SAVED_FILE, fileName));
-        }
-
+        // the messages are saved first: they are smaller and help to understand the run even if saving the schema fails
         if (!schema.getMessages().isEmpty()) {
-            String messages = objectConversionService.getJsonFromObject(schema.getMessages());
-            writeDataToFile(requestDto.getCorrelationId() + "-messages.json", messages);
+            Path messagesFile = Paths.get(requestDto.getCorrelationId() + "-messages.json");
+            try {
+                objectConversionService.writeJsonToFile(schema.getMessages(), messagesFile);
+            } catch (IOException | RuntimeException e) {
+                log.error("Cannot write the data to the file " + messagesFile, e);
+            }
         }
 
-        return resultSchema;
+        Path schemaFile = Paths.get(requestDto.getCorrelationId() + ".json");
+        try {
+            objectConversionService.writeJsonToFile(schema, schemaFile);
+        } catch (IOException | RuntimeException e) {
+            String message = String.format(SCHEMA_EXTRACT_MESSAGE_SAVE_FAILED, schemaFile.toAbsolutePath());
+            log.error(message, e);
+            throw new IllegalStateException(message, e);
+        }
+        log.info(String.format(SCHEMA_EXTRACT_MESSAGE_SAVED_FILE, schemaFile));
+
+        return schemaFile;
+    }
+
+    /**
+     * Returns the JSON file as the response body. Spring streams the file to the client, so the schema is never
+     * loaded into memory as a whole.
+     */
+    @Nonnull
+    private ResponseEntity<Resource> jsonFileResponse(@Nonnull Path jsonFile) {
+        return ResponseEntity.ok()
+                .contentType(org.springframework.http.MediaType.APPLICATION_JSON)
+                .body(new FileSystemResource(jsonFile));
     }
 
     private String calculateExecutionTime(@Nonnull LocalDateTime startLocalDateTime, @Nonnull LocalDateTime endLocalDateTime) {
