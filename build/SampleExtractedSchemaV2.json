@@ -5517,6 +5517,7 @@
     "includedClasses": [],
     "includedProperties": [],
     "excludedNamespaces": [],
+    "veryLargeQueryTimeout": 0,
     "largeQueryTimeout": 0,
     "smallQueryTimeout": 0,
     "delayOnFailure": 0,

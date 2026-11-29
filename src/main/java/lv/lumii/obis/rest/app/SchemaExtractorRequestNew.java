@@ -143,6 +143,10 @@ public class SchemaExtractorRequestNew {
             schema = @Schema(implementation = Boolean.class, defaultValue = "false"))
     private Boolean skipCertificateValidation;
 
+    @Parameter(hidden = true, description = "Timeout for very large SPARQL queries (queries over all classes or all properties at once, e.g. finding all classes " +
+            "or all properties with their counts), in seconds. 0 or null means execute without timeout (default = 0).",
+            schema = @Schema(implementation = Long.class, defaultValue = "0"))
+    private Long veryLargeQueryTimeout;
     @Parameter(hidden = true, description = "Timeout for large SPARQL queries, in seconds. 0 or null means execute without timeout (default = 0). " +
             "Some typical values can be 600 or 1200.", schema = @Schema(implementation = Long.class, defaultValue = "0"))
     private Long largeQueryTimeout;

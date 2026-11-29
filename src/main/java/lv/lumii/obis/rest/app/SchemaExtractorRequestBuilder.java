@@ -73,6 +73,7 @@ public class SchemaExtractorRequestBuilder {
         requestDto.setCalculateDistinctTriples(request.getCalculateDistinctTriples());
         requestDto.setMaxInstanceLimitForExactCount(request.getMaxInstanceLimitForExactCount());
         requestDto.setExcludedNamespaces(request.getExcludedNamespaces());
+        requestDto.setVeryLargeQueryTimeout(request.getVeryLargeQueryTimeout());
         requestDto.setLargeQueryTimeout(request.getLargeQueryTimeout());
         requestDto.setSmallQueryTimeout(request.getSmallQueryTimeout());
         requestDto.setDelayOnFailure(request.getDelayOnFailure());

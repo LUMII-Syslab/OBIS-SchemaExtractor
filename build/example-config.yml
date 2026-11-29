@@ -280,6 +280,14 @@ excludedNamespaces:
 # TIMEOUTS & DELAYS
 # ------------------------------------------------------------
 
+# Description: Timeout for very large SPARQL queries, in seconds. 0 or null means execute without timeout (default = 0).
+# Very large queries process all classes or all properties at once (e.g. finding all classes with instance counts,
+# all properties with triple counts, blank node or distinct subject/object counts for all classes/properties).
+# Required: false
+# Default: 0 (no timeout)
+# Allowed values: 0 or any positive integer
+veryLargeQueryTimeout: 0
+
 # Description: Timeout for large SPARQL queries, in seconds. 0 or null means execute without timeout (default = 0).
 # Some typical values can be 600 or 1200.
 # Required: false

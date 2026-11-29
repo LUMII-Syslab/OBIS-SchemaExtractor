@@ -391,6 +391,9 @@ public class SparqlEndpointProcessor {
     @Nullable
     private Long calculateTimeout(@Nonnull SchemaExtractorRequestDto request, @Nonnull SparqlQueryBuilder queryBuilder) {
         QueryType queryType = queryBuilder.getQueryType();
+        if (QueryType.VERY_LARGE.equals(queryType) && request.getVeryLargeQueryTimeout() > 0L) {
+            return request.getVeryLargeQueryTimeout();
+        }
         if (QueryType.LARGE.equals(queryType) && request.getLargeQueryTimeout() > 0L) {
             return request.getLargeQueryTimeout();
         }

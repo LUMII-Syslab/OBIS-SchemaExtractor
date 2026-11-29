@@ -7,13 +7,13 @@ import javax.annotation.Nonnull;
 public enum SchemaExtractorQueries {
 
     FIND_CLASSES(
-            "SELECT DISTINCT ?class WHERE { ?x <classificationProperty> ?class. }", QueryType.LARGE
+            "SELECT DISTINCT ?class WHERE { ?x <classificationProperty> ?class. }", QueryType.VERY_LARGE
     ),
     FIND_CLASSES_WITH_INSTANCE_COUNT(
-            "SELECT ?class (COUNT(?x) as ?instances) WHERE { ?x <classificationProperty> ?class. } GROUP BY ?class", QueryType.LARGE
+            "SELECT ?class (COUNT(?x) as ?instances) WHERE { ?x <classificationProperty> ?class. } GROUP BY ?class", QueryType.VERY_LARGE
     ),
     FIND_CLASSES_WITH_INSTANCE_COUNT_DISTINCT(
-            "SELECT ?class (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?class WHERE { ?x <classificationProperty> ?class. } } } GROUP BY ?class", QueryType.LARGE
+            "SELECT ?class (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?class WHERE { ?x <classificationProperty> ?class. } } } GROUP BY ?class", QueryType.VERY_LARGE
     ),
     FIND_INSTANCE_COUNT_FOR_CLASS(
             "SELECT (COUNT(?x) as ?instances) WHERE { ?x <classificationProperty> <classA>. }", QueryType.LARGE
@@ -201,13 +201,13 @@ public enum SchemaExtractorQueries {
     ),
 
     FIND_PROPERTIES(
-            "SELECT DISTINCT ?property WHERE {?x ?property ?y}", QueryType.LARGE
+            "SELECT DISTINCT ?property WHERE {?x ?property ?y}", QueryType.VERY_LARGE
     ),
     FIND_PROPERTIES_WITH_TRIPLE_COUNT(
-            "SELECT ?property (COUNT(?x) as ?instances) WHERE {?x ?property ?y} GROUP BY ?property", QueryType.LARGE
+            "SELECT ?property (COUNT(?x) as ?instances) WHERE {?x ?property ?y} GROUP BY ?property", QueryType.VERY_LARGE
     ),
     FIND_PROPERTIES_WITH_TRIPLE_COUNT_DISTINCT(
-            "SELECT ?property (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?property WHERE { ?x ?property ?y } } } GROUP BY ?property", QueryType.LARGE
+            "SELECT ?property (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?property WHERE { ?x ?property ?y } } } GROUP BY ?property", QueryType.VERY_LARGE
     ),
     FIND_PROPERTIES_FOR_CLASS(
             "SELECT DISTINCT ?property WHERE { { SELECT ?x ?property ?y WHERE { ?x <classificationProperty> <sourceClass> . ?x ?property ?y . } } }", QueryType.LARGE
@@ -398,32 +398,32 @@ public enum SchemaExtractorQueries {
             "SELECT * WHERE { ?x ?p ?y. FILTER(isBlank(?y)) } LIMIT 1", QueryType.SMALL
     ),
     COUNT_BLANK_INSTANCES_FOR_CLASSES(
-            "SELECT ?class (COUNT(?x) as ?instances) WHERE { ?x <classificationProperty> ?class. FILTER(isBlank(?x)) } GROUP BY ?class", QueryType.LARGE
+            "SELECT ?class (COUNT(?x) as ?instances) WHERE { ?x <classificationProperty> ?class. FILTER(isBlank(?x)) } GROUP BY ?class", QueryType.VERY_LARGE
     ),
     COUNT_BLANK_INSTANCES_FOR_CLASS(
             "SELECT (COUNT(?x) as ?instances) WHERE { ?x <classificationProperty> <class>. FILTER(isBlank(?x)) }", QueryType.SMALL
     ),
     COUNT_TARGET_BLANK_VALUES_FOR_PROPERTIES(
-            "SELECT ?property (COUNT(?x) as ?instances) WHERE { <valuesClause> ?x ?property ?y. FILTER(isBlank(?y)) } GROUP BY ?property", QueryType.LARGE
+            "SELECT ?property (COUNT(?x) as ?instances) WHERE { <valuesClause> ?x ?property ?y. FILTER(isBlank(?y)) } GROUP BY ?property", QueryType.VERY_LARGE
     ),
     COUNT_TARGET_BLANK_VALUES_FOR_PROPERTY(
             "SELECT (COUNT(?x) as ?instances) WHERE { ?x <property> ?y. FILTER(isBlank(?y)) }", QueryType.SMALL
     ),
     COUNT_SOURCE_BLANK_VALUES_FOR_PROPERTIES(
-            "SELECT ?property (COUNT(?x) as ?instances) WHERE { <valuesClause> ?x ?property ?y. FILTER(isBlank(?x)) } group by ?property", QueryType.LARGE
+            "SELECT ?property (COUNT(?x) as ?instances) WHERE { <valuesClause> ?x ?property ?y. FILTER(isBlank(?x)) } group by ?property", QueryType.VERY_LARGE
     ),
     COUNT_SOURCE_BLANK_VALUES_FOR_PROPERTY(
             "SELECT (COUNT(?x) as ?instances) WHERE {?x <property> ?y. FILTER(isBlank(?x)) }", QueryType.SMALL
     ),
 
     COUNT_DISTINCT_SUBJECTS_FOR_PROPERTIES(
-           "SELECT ?property (COUNT(DISTINCT ?x) as ?instances) WHERE {?x ?property ?y} GROUP BY ?property", QueryType.LARGE
+           "SELECT ?property (COUNT(DISTINCT ?x) as ?instances) WHERE {?x ?property ?y} GROUP BY ?property", QueryType.VERY_LARGE
     ),
     COUNT_DISTINCT_SUBJECTS_FOR_PROPERTY(
             "SELECT (COUNT(DISTINCT ?x) as ?instances) WHERE {?x <property> ?y}", QueryType.SMALL
     ),
     COUNT_DISTINCT_OBJECTS_FOR_PROPERTIES(
-            "SELECT ?property (COUNT(DISTINCT ?y) as ?instances) WHERE {?x ?property ?y} GROUP BY ?property", QueryType.LARGE
+            "SELECT ?property (COUNT(DISTINCT ?y) as ?instances) WHERE {?x ?property ?y} GROUP BY ?property", QueryType.VERY_LARGE
     ),
     COUNT_DISTINCT_OBJECTS_FOR_PROPERTY(
             "SELECT (COUNT(DISTINCT ?y) as ?instances) WHERE {?x <property> ?y}", QueryType.SMALL
@@ -479,7 +479,7 @@ public enum SchemaExtractorQueries {
 
     ;
 
-    public enum QueryType {LARGE, SMALL}
+    public enum QueryType {VERY_LARGE, LARGE, SMALL}
 
     @Getter
     private final String sparqlQuery;

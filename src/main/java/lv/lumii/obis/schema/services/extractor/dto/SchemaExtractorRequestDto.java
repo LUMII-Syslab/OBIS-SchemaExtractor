@@ -96,6 +96,7 @@ public class SchemaExtractorRequestDto {
     private List<String> excludedNamespaces;
     private SchemaExtractorPredefinedNamespaces predefinedNamespaces;
 
+    private Long veryLargeQueryTimeout;
     private Long largeQueryTimeout;
     private Long smallQueryTimeout;
 
@@ -397,6 +398,14 @@ public class SchemaExtractorRequestDto {
             return Boolean.FALSE;
         }
         return postMethod;
+    }
+
+    @Nonnull
+    public Long getVeryLargeQueryTimeout() {
+        if(veryLargeQueryTimeout == null) {
+            return 0L;
+        }
+        return veryLargeQueryTimeout;
     }
 
     @Nonnull
