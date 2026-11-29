@@ -20,6 +20,8 @@ public class SparqlEndpointConfig {
     private Long timeout;
     private Long delayOnFailure;
     private Long waitingTimeForEndpoint;
+    // Trust any HTTPS certificate of this endpoint (user opt-in per extraction request).
+    private boolean skipCertificateValidation;
 
     public SparqlEndpointConfig(String correlationId, String endpointUrl, String graphName, boolean enableLogging, boolean isPostRequest,
                                 String acceptHeaderForSparqlResults, Long timeout, Long delayOnFailure, Long waitingTimeForEndpoint) {
@@ -53,9 +55,11 @@ public class SparqlEndpointConfig {
         this.timeout = timeout;
     }
 
-    // Health-check copy: same endpoint, graph, logging, Accept header and waiting settings, with its own method and timeout.
+    // Health-check copy: same endpoint, graph, logging, Accept header, waiting and certificate settings, with its own method and timeout.
     public SparqlEndpointConfig forHealthCheck(boolean isPostRequest, Long timeout) {
-        return new SparqlEndpointConfig(correlationId, endpointUrl, graphName, enableLogging, isPostRequest,
+        SparqlEndpointConfig healthConfig = new SparqlEndpointConfig(correlationId, endpointUrl, graphName, enableLogging, isPostRequest,
                 acceptHeaderForSparqlResults, timeout, delayOnFailure, waitingTimeForEndpoint);
+        healthConfig.setSkipCertificateValidation(skipCertificateValidation);
+        return healthConfig;
     }
 }

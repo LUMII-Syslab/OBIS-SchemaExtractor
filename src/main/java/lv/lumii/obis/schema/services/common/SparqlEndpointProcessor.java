@@ -1,5 +1,6 @@
 package lv.lumii.obis.schema.services.common;
 
+import java.net.http.HttpClient;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -60,6 +61,7 @@ public class SparqlEndpointProcessor {
                 request.getPostMethod(), request.getAcceptHeaderForSparqlResults(), timeout, request.getDelayOnFailure(), request.getWaitingTimeForEndpoint());
         config.setGetMethodAvailable(request.getGetMethodAvailable());
         config.setPostMethodAvailable(request.getPostMethodAvailable());
+        config.setSkipCertificateValidation(request.getSkipCertificateValidation());
         QueryResponse response = read(config, queryBuilder, true);
         if (!response.hasErrors() && request.getPostMethod() != config.isPostRequest()) {
             log.info("{} - regular query method changed from {} to {} after successful retry of {} (first attempt failed with {}) at [ {} ]",
@@ -118,9 +120,16 @@ public class SparqlEndpointProcessor {
 
     // Probe with the method chosen by the caller (used for the initial GET and POST availability checks).
     public boolean checkEndpointHealthQuery(@Nonnull SchemaExtractorRequestDto request) {
+        return isHealthy(checkEndpointHealth(request));
+    }
+
+    // Same probe as checkEndpointHealthQuery, but returns the response, e.g. to report why the endpoint is not available.
+    @Nonnull
+    public QueryResponse checkEndpointHealth(@Nonnull SchemaExtractorRequestDto request) {
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(ENDPOINT_HEALTH_CHECK.getSparqlQuery(), ENDPOINT_HEALTH_CHECK);
         SparqlEndpointConfig config = new SparqlEndpointConfig(request.getCorrelationId(), request.getEndpointUrl(), request.getGraphName(), request.getEnableLogging(),
                 request.getPostMethod(), request.getAcceptHeaderForSparqlResults(), healthCheckTimeout(null), null, null);
+        config.setSkipCertificateValidation(request.getSkipCertificateValidation());
 
         QueryResponse response = read(config, queryBuilder, false);
 
@@ -141,6 +150,10 @@ public class SparqlEndpointProcessor {
             log.info("The endpoint is using Accept header = " + request.getAcceptHeaderForSparqlResults());
         }
 
+        return response;
+    }
+
+    public static boolean isHealthy(@Nonnull QueryResponse response) {
         return !response.hasErrors() && !response.getResults().isEmpty();
     }
 
@@ -156,8 +169,7 @@ public class SparqlEndpointProcessor {
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(ENDPOINT_HEALTH_CHECK.getSparqlQuery(), ENDPOINT_HEALTH_CHECK);
         SparqlEndpointConfig healthConfig = config.forHealthCheck(config.isPostRequest() || Boolean.TRUE.equals(config.getPostMethodAvailable()),
                 healthCheckTimeout(config.getTimeout()));
-        QueryResponse response = read(healthConfig, queryBuilder, false);
-        return !response.hasErrors() && !response.getResults().isEmpty();
+        return isHealthy(read(healthConfig, queryBuilder, false));
     }
 
     // Bound health checks so a hanging GET or POST cannot stall the initial probes or the waiting loop; keep a tighter regular-query timeout.
@@ -201,7 +213,7 @@ public class SparqlEndpointProcessor {
         List<QueryResult> queryResults = null;
         ResultSet resultSet;
         QueryExecutionHTTP queryExecutor = getQueryExecutor(request.getEndpointUrl(), request.getGraphName(), sparqlQuery, request.isPostRequest(),
-                request.getAcceptHeaderForSparqlResults(), timeout);
+                request.getAcceptHeaderForSparqlResults(), timeout, request.isSkipCertificateValidation());
         try {
             resultSet = queryExecutor.execSelect();
             if (attempt > 1) {
@@ -221,6 +233,12 @@ public class SparqlEndpointProcessor {
                 response.setQueryResponseError(new QueryResponseError(((QueryExceptionHTTP) e).getStatusCode(), ((QueryExceptionHTTP) e).getResponseMessage()));
             } else {
                 response.setQueryResponseError(new QueryResponseError(500, e.getMessage()));
+            }
+            String certificateError = CertificateErrors.describe(e, request.getEndpointUrl(), request.getGraphName());
+            response.getQueryResponseError().setCertificateError(certificateError);
+            if (certificateError != null && withRetry) {
+                // regular queries only: a failing initial health check reports it to the user (see SchemaExtractor.validateEndpointHealth)
+                log.error(certificateError);
             }
             String failure = describeFailure(e);
             if (withRetry) {
@@ -346,10 +364,11 @@ public class SparqlEndpointProcessor {
      * a SPARQL results Content-Type when an endpoint omits it, which would be wrong for CONSTRUCT/DESCRIBE responses.
      */
     private QueryExecutionHTTP getQueryExecutor(@Nonnull String endpointUrl, @Nullable String graphName, @Nonnull String query, boolean isPostMethod,
-                                                @Nullable String acceptHeaderForSparqlResults, @Nullable Long timeout) {
+                                                @Nullable String acceptHeaderForSparqlResults, @Nullable Long timeout, boolean skipCertificateValidation) {
 
+        HttpClient httpClient = skipCertificateValidation ? TrustAllCertificatesHttpClient.get() : HttpEnv.getHttpClient(endpointUrl, null);
         QueryExecutionHTTPBuilder builder = QueryExecutionHTTP.create().endpoint(endpointUrl).queryString(query)
-                .httpClient(new SparqlResponseHttpClient(HttpEnv.getHttpClient(endpointUrl, null)));
+                .httpClient(new SparqlResponseHttpClient(httpClient));
 
         // If no MIME type is configured, leave the Accept header unset so the SPARQL client uses its default content negotiation.
         if (StringUtils.isNotEmpty(acceptHeaderForSparqlResults)) {
@@ -394,6 +413,7 @@ public class SparqlEndpointProcessor {
     public List<QueryResult> read(@Nonnull SchemaExtractorRequestDto request, @Nonnull String queryName, @Nonnull String sparqlQuery) {
         SparqlEndpointConfig config = new SparqlEndpointConfig(request.getCorrelationId(), request.getEndpointUrl(), request.getGraphName(), request.getEnableLogging(), request.getPostMethod(), null);
         config.setAcceptHeaderForSparqlResults(request.getAcceptHeaderForSparqlResults());
+        config.setSkipCertificateValidation(request.getSkipCertificateValidation());
         return read(config, queryName, sparqlQuery);
     }
 

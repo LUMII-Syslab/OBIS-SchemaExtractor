@@ -91,10 +91,16 @@ public class SchemaExtractor {
 
     // Probe both methods independently and start regular queries with GET whenever its health check succeeds.
     protected void validateEndpointHealth(@Nonnull SchemaExtractorRequestDto request) {
+        if (request.getSkipCertificateValidation()) {
+            log.warn(String.format("HTTPS certificate validation is disabled for the endpoint [ %s ] (skipCertificateValidation=true) - " +
+                    "the endpoint identity is not verified", SchemaUtil.getEndpointLinkText(request.getEndpointUrl(), request.getGraphName())));
+        }
         request.setPostMethod(Boolean.FALSE);
-        boolean getAvailable = sparqlEndpointProcessor.checkEndpointHealthQuery(request);
+        QueryResponse getResponse = sparqlEndpointProcessor.checkEndpointHealth(request);
+        boolean getAvailable = SparqlEndpointProcessor.isHealthy(getResponse);
         request.setPostMethod(Boolean.TRUE);
-        boolean postAvailable = sparqlEndpointProcessor.checkEndpointHealthQuery(request);
+        QueryResponse postResponse = sparqlEndpointProcessor.checkEndpointHealth(request);
+        boolean postAvailable = SparqlEndpointProcessor.isHealthy(postResponse);
         request.setGetMethodAvailable(getAvailable);
         request.setPostMethodAvailable(postAvailable);
         if (getAvailable || postAvailable) {
@@ -105,10 +111,22 @@ public class SchemaExtractor {
             return;
         }
 
+        // a certificate problem will not go away by retrying - tell the user what is wrong and how to proceed
+        String certificateError = ObjectUtils.firstNonNull(certificateError(getResponse), certificateError(postResponse));
+        if (certificateError != null) {
+            log.error(certificateError);
+            throw new SparqlEndpointException(certificateError);
+        }
+
         String stoppingError = String.format("The endpoint [ %s ] is not available for GET and POST requests, stopping the schema extraction for the request [ %s ]",
                 SchemaUtil.getEndpointLinkText(request.getEndpointUrl(), request.getGraphName()), request.getCorrelationId());
         log.error(stoppingError);
         throw new SparqlEndpointException(stoppingError);
+    }
+
+    @Nullable
+    private static String certificateError(@Nonnull QueryResponse response) {
+        return response.getQueryResponseError() != null ? response.getQueryResponseError().getCertificateError() : null;
     }
 
     protected void buildClasses(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorClassNodeInfo> graphOfClasses) {

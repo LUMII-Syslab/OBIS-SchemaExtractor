@@ -19,6 +19,16 @@ endpointUrl: "http://localhost:8890/sparql"
 # Allowed values: string value
 graphName: ""
 
+# Description: Skip HTTPS certificate validation for this endpoint. Use only if the endpoint certificate is not trusted
+# (e.g. expired, self-signed, issued for another host name or by a root CA unknown to Java) and you trust the endpoint.
+# The schema extractor only reads data and sends no credentials, but the responses (and so the schema) could be
+# altered by a man-in-the-middle. For a root CA unknown to Java, prefer the trusted certificates folder
+# (put the root CA certificate into the certs folder in the working folder of the schema extractor and restart it).
+# Required: false
+# Default: false
+# Allowed values: [true, false]
+skipCertificateValidation: false
+
 # ------------------------------------------------------------
 # CLASS ANALYSIS
 # ------------------------------------------------------------

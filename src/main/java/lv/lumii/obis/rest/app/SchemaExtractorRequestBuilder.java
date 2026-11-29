@@ -42,6 +42,7 @@ public class SchemaExtractorRequestBuilder {
         SchemaExtractorRequestDto requestDto = new SchemaExtractorRequestDto(generateCorrelationId());
         requestDto.setEndpointUrl(request.getEndpointUrl());
         requestDto.setGraphName(request.getGraphName());
+        requestDto.setSkipCertificateValidation(request.getSkipCertificateValidation());
         requestDto.setCalculateSubClassRelations(request.getCalculateSubClassRelations());
         requestDto.setCalculateMultipleInheritanceSuperclasses(request.getCalculateMultipleInheritanceSuperclasses());
         requestDto.setRequireClasses(request.getRequireClasses());

@@ -206,6 +206,7 @@ final class SparqlResponseHttpClient extends HttpClient {
     @Override public Optional<Executor> executor() { return delegate.executor(); }
 
     // Lifecycle methods (close, shutdown, shutdownNow, awaitTermination, isTerminated) are intentionally NOT overridden:
-    // the inherited JDK defaults are no-ops. Do not delegate them - the delegate is Jena's shared default client (HttpEnv),
+    // the inherited JDK defaults are no-ops. Do not delegate them - the delegate is a shared client (Jena's default client from HttpEnv,
+    // or TrustAllCertificatesHttpClient),
     // and shutting it down would break every later SPARQL query in the JVM.
 }

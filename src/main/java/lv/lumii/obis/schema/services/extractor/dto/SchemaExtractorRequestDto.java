@@ -104,6 +104,8 @@ public class SchemaExtractorRequestDto {
 
     private Boolean enableLogging;
 
+    private Boolean skipCertificateValidation;
+
     private NoClassesLoggingOptions logNoClassesForProperty;
 
     private Boolean crossCheckTargetClassesOnNonLiteralPropertyObjectCheckFailure;
@@ -341,6 +343,14 @@ public class SchemaExtractorRequestDto {
             exactCountCalculations = DistinctQueryMode.no;
         }
         return exactCountCalculations;
+    }
+
+    @Nonnull
+    public Boolean getSkipCertificateValidation() {
+        if (skipCertificateValidation == null) {
+            skipCertificateValidation = Boolean.FALSE;
+        }
+        return skipCertificateValidation;
     }
 
     @Nonnull

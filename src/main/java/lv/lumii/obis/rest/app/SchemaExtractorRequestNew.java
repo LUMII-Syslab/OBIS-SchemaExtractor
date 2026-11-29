@@ -137,6 +137,12 @@ public class SchemaExtractorRequestNew {
             array = @ArraySchema(schema = @Schema(example = "http://www.openlinksw.com/schemas/virtrdf#")))
     private List<String> excludedNamespaces;
 
+    @Parameter(description = "Skip HTTPS certificate validation for this endpoint (default = false). Use only if the endpoint certificate is not trusted " +
+            "(e.g. expired, self-signed, issued for another host name or by a root CA unknown to Java) and you trust the endpoint. " +
+            "The schema extractor only reads data and sends no credentials, but the responses (and so the schema) could be altered by a man-in-the-middle.",
+            schema = @Schema(implementation = Boolean.class, defaultValue = "false"))
+    private Boolean skipCertificateValidation;
+
     @Parameter(hidden = true, description = "Timeout for large SPARQL queries, in seconds. 0 or null means execute without timeout (default = 0). " +
             "Some typical values can be 600 or 1200.", schema = @Schema(implementation = Long.class, defaultValue = "0"))
     private Long largeQueryTimeout;
@@ -299,6 +305,14 @@ public class SchemaExtractorRequestNew {
             exactCountCalculations = DistinctQueryMode.no;
         }
         return exactCountCalculations;
+    }
+
+    @Nonnull
+    public Boolean getSkipCertificateValidation() {
+        if (skipCertificateValidation == null) {
+            skipCertificateValidation = Boolean.FALSE;
+        }
+        return skipCertificateValidation;
     }
 
     @Nonnull

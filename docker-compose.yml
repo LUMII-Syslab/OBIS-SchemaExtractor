@@ -6,4 +6,5 @@ services:
     ports:
       - '3030:8080'
     volumes:
+      # working folder: queries.properties, namespaces.json, certs/ (extra trusted root certificates), results and logs
       - ./extractor-data:/opt/app/data

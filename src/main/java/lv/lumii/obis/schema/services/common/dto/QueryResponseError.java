@@ -12,6 +12,8 @@ public class QueryResponseError {
 
     private int errorStatusCode;
     private String responseMessage;
+    // User-friendly description of an HTTPS certificate validation failure (with remedies), null for other failures.
+    private String certificateError;
 
     public QueryResponseError(int errorStatusCode, String responseMessage) {
         this.errorStatusCode = errorStatusCode;
