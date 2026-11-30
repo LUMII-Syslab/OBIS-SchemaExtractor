@@ -20,6 +20,7 @@ public class SchemaExtractorMessage {
     private FunctionalityType functionalityType;
     private String message;
     private String note;
+    private String extra;
     private String entity;
     private String relatedEntity;
     private String relatedEntity2;
