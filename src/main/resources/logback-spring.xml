@@ -68,6 +68,12 @@
         <appender-ref ref="EXTRACTION_LOG"/>
     </logger>
 
+    <!-- per class / per property steps of the class-to-property checks: server log files only, not the console -->
+    <logger name="lv.lumii.obis.schema.services.extractor.v2.SchemaExtractor.detail" level="INFO" additivity="false">
+        <appender-ref ref="LOGFILE"/>
+        <appender-ref ref="EXTRACTION_LOG"/>
+    </logger>
+
     <root level="INFO">
         <appender-ref ref="CONSOLE"/>
         <appender-ref ref="LOGFILE"/>

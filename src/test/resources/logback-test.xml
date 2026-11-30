@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<!-- tests: only warnings; the failures of the SPARQL queries simulated by the tests are not logged -->
+<configuration>
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+        <encoder>
+            <pattern>%d{HH:mm:ss.SSS} %5p [%c{1}]: %m%n</pattern>
+        </encoder>
+    </appender>
+
+    <logger name="lv.lumii.obis.schema.services.common.SparqlEndpointProcessor" level="OFF"/>
+
+    <root level="WARN">
+        <appender-ref ref="CONSOLE"/>
+    </root>
+</configuration>

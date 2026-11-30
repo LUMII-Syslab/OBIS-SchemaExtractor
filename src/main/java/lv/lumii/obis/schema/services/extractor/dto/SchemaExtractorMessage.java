@@ -7,9 +7,13 @@ import lombok.Setter;
 @Getter
 public class SchemaExtractorMessage {
 
-    public enum MessageLevel {ERROR, WARNING, WARNING_HIGH, WARNING_LOW, INFO, OK}
+    public enum MessageLevel {ERROR, WARNING, WARNING_HIGH, WARNING_LOW, MESSAGE, NOTE, INFO, OK}
+
+    // which kind of schema information is affected by the failed query: the structure (class-property links) or the counts
+    public enum FunctionalityType {STRUCT, COUNT}
 
     private MessageLevel messageLevel;
+    private FunctionalityType functionalityType;
     private String message;
     private String entity;
     private String relatedEntity;

@@ -11,10 +11,12 @@ import org.apache.jena.query.QueryFactory;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 import static lv.lumii.obis.schema.constants.SchemaConstants.SPARQL_QUERY_BINDING_NAME_DISTINCT;
 import static lv.lumii.obis.schema.constants.SchemaConstants.SPARQL_QUERY_BINDING_NAME_DISTINCT_FULL;
+import static lv.lumii.obis.schema.constants.SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCE_VALUES;
 import static lv.lumii.obis.schema.services.extractor.dto.SchemaExtractorRequestDto.DistinctQueryMode;
 
 @Slf4j
@@ -24,6 +26,10 @@ public class SparqlQueryBuilder {
     private final SchemaExtractorQueries backupQuery;
     private String resultQuery;
     private Map<String, String> contextMap;
+    // the instance VALUES clause can contain up to 1000 instances, the server log shows only the first few of them
+    private String instanceValuesClause;
+    private String instanceValuesClauseForLogging;
+    private String instanceValuesNoteForLogging;
 
     public SparqlQueryBuilder(@Nullable String query, @Nonnull SchemaExtractorQueries backupQuery) {
         this.query = query;
@@ -57,6 +63,28 @@ public class SparqlQueryBuilder {
             withContextParam(SPARQL_QUERY_BINDING_NAME_DISTINCT_FULL, StringUtils.EMPTY);
         }
         return this;
+    }
+
+    // instances are already formatted SPARQL terms (e.g. <http://...>); the log shows at most 5 of them (2 for batches of up to 10 instances)
+    public SparqlQueryBuilder withInstanceValues(@Nonnull List<String> instances) {
+        int shownCount = Math.min(instances.size(), instances.size() <= 10 ? 2 : 5);
+        instanceValuesClause = "VALUES ?x { " + String.join(" ", instances) + " }";
+        instanceValuesClauseForLogging = "VALUES ?x { " + String.join(" ", instances.subList(0, shownCount)) + " }";
+        instanceValuesNoteForLogging = shownCount < instances.size()
+                ? String.format("\n[instance VALUES abbreviated: %d of %d shown]", shownCount, instances.size()) : null;
+        return withContextParam(SPARQL_QUERY_BINDING_NAME_INSTANCE_VALUES, instanceValuesClause);
+    }
+
+    // the executed query (getQueryString) always has the full instance VALUES clause
+    public String getQueryStringForLogging() {
+        return shortenForLogging(this.resultQuery);
+    }
+
+    private String shortenForLogging(@Nullable String queryText) {
+        if (queryText == null || instanceValuesNoteForLogging == null) {
+            return queryText;
+        }
+        return queryText.replace(instanceValuesClause, instanceValuesClauseForLogging) + instanceValuesNoteForLogging;
     }
 
     public String getQueryName() {
@@ -97,12 +125,13 @@ public class SparqlQueryBuilder {
             for (String param : this.getContextMap().keySet()) {
                 queryToBuild = queryToBuild.replace(param, this.getContextMap().get(param));
             }
-            QueryFactory.create(queryToBuild);
+            // the query is kept also when it cannot be parsed, so that messages can show it
             this.resultQuery = queryToBuild;
+            QueryFactory.create(queryToBuild);
             return this.resultQuery;
         } catch (QueryException e) {
             log.error(String.format("SPARQL query syntax or parsing exception for the query %s", this.backupQuery.name()));
-            log.error("\n" + queryToBuild);
+            log.error("\n" + shortenForLogging(queryToBuild));
         }
         return null;
     }

@@ -52,6 +52,8 @@ public class SchemaExtractorRequestDto {
 
     public enum NoClassesLoggingOptions {yes, no, sourcesOnly}
 
+    public enum FineTuneTripleCountsMode {All, CPRels, None}
+
     private String correlationId;
 
     private String endpointUrl;
@@ -65,6 +67,7 @@ public class SchemaExtractorRequestDto {
     private Boolean calculatePropertyPropertyRelations;
     private PropertyRelationsCheckMode propertyPropertyLinkCheckBackupMode;
     private Boolean calculateSourceAndTargetPairs;
+    private FineTuneTripleCountsMode fineTuneTripleCounts;
     private Boolean calculateDomainsAndRanges;
     private DistinctSubjectsAndObjectsMode includeDistinctSubjectsAndObjects;
     private BlankNodeMode computeBlankNodeStatistics;
@@ -232,6 +235,14 @@ public class SchemaExtractorRequestDto {
             return Boolean.TRUE;
         }
         return calculateSourceAndTargetPairs;
+    }
+
+    @Nonnull
+    public FineTuneTripleCountsMode getFineTuneTripleCounts() {
+        if (fineTuneTripleCounts == null) {
+            return FineTuneTripleCountsMode.None;
+        }
+        return fineTuneTripleCounts;
     }
 
     @Nonnull

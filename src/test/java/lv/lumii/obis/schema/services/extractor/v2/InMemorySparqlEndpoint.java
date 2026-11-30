@@ -1,0 +1,128 @@
+package lv.lumii.obis.schema.services.extractor.v2;
+
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+import org.apache.jena.query.Query;
+import org.apache.jena.query.QueryExecution;
+import org.apache.jena.query.QueryExecutionFactory;
+import org.apache.jena.query.QueryFactory;
+import org.apache.jena.query.ResultSetFormatter;
+import org.apache.jena.rdf.model.Model;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Predicate;
+
+/**
+ * A SPARQL endpoint (SPARQL protocol, GET and POST form requests) on a free local port, answering from an in-memory Jena model.
+ * Selected queries can be made to fail (HTTP 500) or to return a fixed SPARQL JSON response; the decision is made by the query text,
+ * so a retried query fails again. The endpoint health check query is always answered.
+ */
+public class InMemorySparqlEndpoint implements AutoCloseable {
+
+    private static final String HEALTH_CHECK_QUERY = "SELECT * WHERE {?a ?b ?c} LIMIT 1";
+
+    private final Model model;
+    private final HttpServer server;
+    private final List<Predicate<String>> failingQueries = new ArrayList<>();
+    private final Map<Predicate<String>, String> fixedResponses = new LinkedHashMap<>();
+    private final List<String> executedQueries = Collections.synchronizedList(new ArrayList<>());
+
+    public InMemorySparqlEndpoint(Model model) throws IOException {
+        this.model = model;
+        this.server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        this.server.createContext("/sparql", this::handle);
+        this.server.start();
+    }
+
+    public String getUrl() {
+        return "http://127.0.0.1:" + server.getAddress().getPort() + "/sparql";
+    }
+
+    public InMemorySparqlEndpoint failWhen(Predicate<String> query) {
+        failingQueries.add(query);
+        return this;
+    }
+
+    public InMemorySparqlEndpoint respondWhen(Predicate<String> query, String sparqlJsonResponse) {
+        fixedResponses.put(query, sparqlJsonResponse);
+        return this;
+    }
+
+    // all received queries except the health checks
+    public List<String> getExecutedQueries() {
+        return new ArrayList<>(executedQueries);
+    }
+
+    private void handle(HttpExchange exchange) throws IOException {
+        try {
+            String query = readQuery(exchange);
+            if (query == null) {
+                send(exchange, 400, "text/plain", "no query");
+                return;
+            }
+            boolean healthCheck = HEALTH_CHECK_QUERY.equals(query.trim());
+            if (!healthCheck) {
+                executedQueries.add(query);
+                if (failingQueries.stream().anyMatch(rule -> rule.test(query))) {
+                    send(exchange, 500, "text/plain", "query failure simulated by the test");
+                    return;
+                }
+                for (Map.Entry<Predicate<String>, String> fixedResponse : fixedResponses.entrySet()) {
+                    if (fixedResponse.getKey().test(query)) {
+                        send(exchange, 200, "application/sparql-results+json", fixedResponse.getValue());
+                        return;
+                    }
+                }
+            }
+            Query parsedQuery = QueryFactory.create(query);
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            synchronized (model) {
+                try (QueryExecution execution = QueryExecutionFactory.create(parsedQuery, model)) {
+                    ResultSetFormatter.outputAsJSON(body, execution.execSelect());
+                }
+            }
+            send(exchange, 200, "application/sparql-results+json", body.toString(StandardCharsets.UTF_8));
+        } catch (Exception e) {
+            send(exchange, 500, "text/plain", String.valueOf(e.getMessage()));
+        }
+    }
+
+    private static String readQuery(HttpExchange exchange) throws IOException {
+        String parameters = "POST".equalsIgnoreCase(exchange.getRequestMethod())
+                ? new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8)
+                : exchange.getRequestURI().getRawQuery();
+        if (parameters == null) {
+            return null;
+        }
+        for (String parameter : parameters.split("&")) {
+            if (parameter.startsWith("query=")) {
+                return URLDecoder.decode(parameter.substring("query=".length()), StandardCharsets.UTF_8);
+            }
+        }
+        return null;
+    }
+
+    private static void send(HttpExchange exchange, int status, String contentType, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        exchange.getResponseHeaders().set("Content-Type", contentType);
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
+
+    @Override
+    public void close() {
+        server.stop(0);
+    }
+}

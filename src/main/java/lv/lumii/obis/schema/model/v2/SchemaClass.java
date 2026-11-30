@@ -38,15 +38,15 @@ public class SchemaClass extends SchemaElement {
     private Integer incomingPropertiesOK;
     private Integer outgoingPropertiesOK;
 
+    // the number of class instances the outgoing/incoming property counts are based on (LIMIT or instance sample based check)
+    private Long outgoingLimit;
+    private Long incomingLimit;
+
+    // class-to-property links (property name -> triple count), filled by the class-to-property checks in SchemaExtractor
     @JsonIgnore
     private Map<String, TripleCount> outgoingProperties;
     @JsonIgnore
-    private ClassPropertiesListStatus outgoingPropertiesListStatus;
-
-    @JsonIgnore
     private Map<String, TripleCount> incomingProperties;
-    @JsonIgnore
-    private ClassPropertiesListStatus incomingPropertiesListStatus;
 
     @JsonProperty("InstanceNamespaces")
     private List<InstanceNamespace> instanceNamespaces;

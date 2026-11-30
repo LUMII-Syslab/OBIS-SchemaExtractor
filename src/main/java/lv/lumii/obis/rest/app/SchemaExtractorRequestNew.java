@@ -32,6 +32,8 @@ public class SchemaExtractorRequestNew {
 
     public enum NoClassesLoggingOptions {yes, no, sourcesOnly}
 
+    public enum FineTuneTripleCountsMode {All, CPRels, None}
+
     @Parameter(description = "SPARQL Endpoint URL, for example, http://localhost:8890/sparql", required = true)
     private String endpointUrl;
 
@@ -72,6 +74,10 @@ public class SchemaExtractorRequestNew {
 
     @Parameter(description = "Calculate pairs of source and target classes for properties (creates finer-grained schemas; used as a source of statistics in visual schema diagrams)", required = true, schema = @Schema(implementation = Boolean.class, defaultValue = "true"))
     private Boolean calculateSourceAndTargetPairs;
+
+    @Parameter(description = "Recount class-property triple counts that were found only from limited or partial data (LIMIT queries, instance samples). " +
+            "All and CPRels recount them with individual queries, None keeps the estimated counts.", schema = @Schema(implementation = FineTuneTripleCountsMode.class, defaultValue = "None"))
+    private FineTuneTripleCountsMode fineTuneTripleCounts;
 
     @Parameter(description = "Calculate domain and range classes for properties (in the strict, ontological sense)", required = true, schema = @Schema(implementation = Boolean.class, defaultValue = "true"))
     private Boolean calculateDomainsAndRanges;
@@ -189,6 +195,13 @@ public class SchemaExtractorRequestNew {
             calculateSourceAndTargetPairs = Boolean.TRUE;
         }
         return calculateSourceAndTargetPairs;
+    }
+
+    public FineTuneTripleCountsMode getFineTuneTripleCounts() {
+        if (fineTuneTripleCounts == null) {
+            fineTuneTripleCounts = FineTuneTripleCountsMode.None;
+        }
+        return fineTuneTripleCounts;
     }
 
     public Boolean getCalculateDomainsAndRanges() {

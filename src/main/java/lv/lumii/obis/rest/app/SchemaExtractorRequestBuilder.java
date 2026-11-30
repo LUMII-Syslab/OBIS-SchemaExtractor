@@ -51,6 +51,7 @@ public class SchemaExtractorRequestBuilder {
         requestDto.setCalculatePropertyPropertyRelations(request.getCalculatePropertyPropertyRelations());
         requestDto.setPropertyPropertyLinkCheckBackupMode(Enums.getIfPresent(SchemaExtractorRequestDto.PropertyRelationsCheckMode.class, request.getPropertyPropertyLinkCheckBackupMode().name()).orNull());
         requestDto.setCalculateSourceAndTargetPairs(request.getCalculateSourceAndTargetPairs());
+        requestDto.setFineTuneTripleCounts(Enums.getIfPresent(SchemaExtractorRequestDto.FineTuneTripleCountsMode.class, request.getFineTuneTripleCounts().name()).orNull());
         requestDto.setCalculateDomainsAndRanges(request.getCalculateDomainsAndRanges());
         requestDto.setIncludeDistinctSubjectsAndObjects(Enums.getIfPresent(SchemaExtractorRequestDto.DistinctSubjectsAndObjectsMode.class, request.getIncludeDistinctSubjectsAndObjects().name()).orNull());
         requestDto.setComputeBlankNodeStatistics(Enums.getIfPresent(SchemaExtractorRequestDto.BlankNodeMode.class, request.getComputeBlankNodeStatistics().name()).orNull());

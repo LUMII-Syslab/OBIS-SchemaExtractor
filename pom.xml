@@ -95,6 +95,18 @@
 			<scope>runtime</scope>
 		</dependency>
 
+		<!-- test dependencies: versions are managed by the Spring Boot parent -->
+		<dependency>
+			<groupId>org.junit.jupiter</groupId>
+			<artifactId>junit-jupiter</artifactId>
+			<scope>test</scope>
+		</dependency>
+		<dependency>
+			<groupId>org.assertj</groupId>
+			<artifactId>assertj-core</artifactId>
+			<scope>test</scope>
+		</dependency>
+
 	</dependencies>
 
 	<build>
@@ -118,6 +130,15 @@
 							<version>${lombok.version}</version>
 						</path>
 					</annotationProcessorPaths>
+				</configuration>
+			</plugin>
+			<plugin>
+				<groupId>org.apache.maven.plugins</groupId>
+				<artifactId>maven-surefire-plugin</artifactId>
+				<configuration>
+					<!-- the extractor reads ./namespaces.json, ./queries.properties and ./certs from the working directory (build/ when deployed);
+					     tests run in target/test-classes with the test copy of namespaces.json from src/test/resources -->
+					<workingDirectory>${project.build.testOutputDirectory}</workingDirectory>
 				</configuration>
 			</plugin>
 			<plugin>

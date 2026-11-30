@@ -110,6 +110,13 @@ propertyPropertyLinkCheckBackupMode: "details"
 # Allowed values: [true, false]
 calculateSourceAndTargetPairs: true
 
+# Description: Recount class-property triple counts that were found only from limited or partial data (LIMIT queries,
+# instance samples). All and CPRels recount them with individual queries, None keeps the estimated counts.
+# Required: false
+# Default: None
+# Allowed values: [All, CPRels, None]
+fineTuneTripleCounts: "None"
+
 # Description: Calculate domain and range classes for properties (in the strict, ontological sense)
 # Required: true
 # Default: true

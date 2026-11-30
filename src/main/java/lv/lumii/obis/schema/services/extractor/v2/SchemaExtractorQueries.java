@@ -217,25 +217,25 @@ public enum SchemaExtractorQueries {
     ),
 
     FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT(
-            "SELECT ?class (COUNT(?x) as ?instances) WHERE {?x <property> ?y. ?x <classificationProperty> ?class. } GROUP BY ?class", QueryType.LARGE
+            "SELECT ?class (COUNT(?x) as ?instances) WHERE {<classValuesClause> ?x <property> ?y. ?x <classificationProperty> ?class. } GROUP BY ?class", QueryType.LARGE
     ),
     FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_DISTINCT(
-            "SELECT ?class (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?y ?class WHERE { ?x <property> ?y. ?x <classificationProperty> ?class. }}} GROUP BY ?class", QueryType.LARGE
+            "SELECT ?class (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?y ?class WHERE { <classValuesClause> ?x <property> ?y. ?x <classificationProperty> ?class. }}} GROUP BY ?class", QueryType.LARGE
     ),
     FIND_PROPERTY_SOURCES_WITHOUT_TRIPLE_COUNT(
-            "SELECT DISTINCT ?class WHERE {?x <property> ?y. ?x <classificationProperty> ?class. }", QueryType.LARGE
+            "SELECT DISTINCT ?class WHERE {<classValuesClause> ?x <property> ?y. ?x <classificationProperty> ?class. }", QueryType.LARGE
+    ),
+    FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_INSTANCES(
+            "SELECT ?class (COUNT(?x) as ?instances) WHERE { <instanceValuesClause> <classValuesClause> ?x <property> ?y. ?x <classificationProperty> ?class. } GROUP BY ?class", QueryType.SMALL
+    ),
+    FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_INSTANCES_DISTINCT(
+            "SELECT ?class (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?y ?class WHERE { <instanceValuesClause> <classValuesClause> ?x <property> ?y. ?x <classificationProperty> ?class. }}} GROUP BY ?class", QueryType.SMALL
     ),
     FIND_PROPERTY_SOURCE_TRIPLE_COUNT(
             "SELECT (COUNT(?x) as ?instances) WHERE {?x <property> ?y. ?x <classificationProperty> <sourceClass>. }", QueryType.SMALL
     ),
     FIND_PROPERTY_SOURCE_TRIPLE_COUNT_DISTINCT(
             "SELECT (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?y WHERE {?x <property> ?y. ?x <classificationProperty> <sourceClass>. }}}", QueryType.SMALL
-    ),
-    FIND_PROPERTY_SOURCE_TRIPLE_COUNT_WITH_LIMITS(
-            "SELECT (COUNT(?x) as ?instances) WHERE { { SELECT ?x WHERE {?x <classificationProperty> <sourceClass>. } LIMIT <limit> } ?x <property> ?y. }", QueryType.SMALL
-    ),
-    FIND_PROPERTY_SOURCE_TRIPLE_COUNT_WITH_LIMITS_DISTINCT(
-            "SELECT (COUNT(?x) as ?instances) WHERE { {SELECT DISTINCT ?x ?y WHERE {{ SELECT DISTINCT ?x WHERE {?x <classificationProperty> <sourceClass>. } LIMIT <limit> } ?x <property> ?y. }}}", QueryType.SMALL
     ),
 
     CHECK_CLASS_AS_PROPERTY_SOURCE(
@@ -244,30 +244,42 @@ public enum SchemaExtractorQueries {
     FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS(
             "SELECT ?property (COUNT(?x) as ?instances) WHERE { <valuesClause> ?x <classificationProperty> <sourceClass> . ?x ?property ?y . } GROUP BY ?property", QueryType.LARGE
     ),
+    FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_DISTINCT(
+            "SELECT ?property (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?property ?y WHERE { <valuesClause> ?x <classificationProperty> <sourceClass> . ?x ?property ?y . }}} GROUP BY ?property", QueryType.LARGE
+    ),
     FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_WITH_LIMITS(
-            "SELECT ?property (COUNT(?x) as ?instances) WHERE { <valuesClause> { SELECT ?x WHERE { ?x <classificationProperty> <sourceClass> } LIMIT <limit> } ?x ?property ?y . } GROUP BY ?property", QueryType.LARGE
+            "SELECT ?property (COUNT(?x) as ?instances) WHERE { <valuesClause> { SELECT DISTINCT ?x WHERE { ?x <classificationProperty> <sourceClass> } LIMIT <limit> } ?x ?property ?y . } GROUP BY ?property", QueryType.LARGE
+    ),
+    FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_WITH_LIMITS_DISTINCT(
+            "SELECT ?property (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?property ?y WHERE { <valuesClause> { SELECT DISTINCT ?x WHERE { ?x <classificationProperty> <sourceClass> } LIMIT <limit> } ?x ?property ?y . }}} GROUP BY ?property", QueryType.LARGE
+    ),
+    FIND_INSTANCE_OUTGOING_PROPERTIES(
+            "SELECT ?property (COUNT(?x) as ?instances) WHERE { <instanceValuesClause> <valuesClause> ?x ?property ?y . } GROUP BY ?property", QueryType.SMALL
+    ),
+    FIND_INSTANCE_OUTGOING_PROPERTIES_DISTINCT(
+            "SELECT ?property (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?property ?y WHERE { <instanceValuesClause> <valuesClause> ?x ?property ?y . }}} GROUP BY ?property", QueryType.SMALL
     ),
 
     FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT(
-            "SELECT ?class (COUNT(?x) as ?instances) WHERE {?x <property> ?y. ?y <classificationProperty> ?class. } GROUP BY ?class", QueryType.LARGE
+            "SELECT ?class (COUNT(?x) as ?instances) WHERE {<classValuesClause> ?x <property> ?y. ?y <classificationProperty> ?class. } GROUP BY ?class", QueryType.LARGE
     ),
     FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_DISTINCT(
-            "SELECT ?class (COUNT(?y) as ?instances) WHERE { {SELECT DISTINCT ?x ?y ?class WHERE {?x <property> ?y. ?y <classificationProperty> ?class. }}} GROUP BY ?class", QueryType.LARGE
+            "SELECT ?class (COUNT(?y) as ?instances) WHERE { {SELECT DISTINCT ?x ?y ?class WHERE {<classValuesClause> ?x <property> ?y. ?y <classificationProperty> ?class. }}} GROUP BY ?class", QueryType.LARGE
     ),
     FIND_PROPERTY_TARGETS_WITHOUT_TRIPLE_COUNT(
-            "SELECT DISTINCT ?class WHERE {?x <property> ?y. ?y <classificationProperty> ?class. } ", QueryType.LARGE
+            "SELECT DISTINCT ?class WHERE {<classValuesClause> ?x <property> ?y. ?y <classificationProperty> ?class. } ", QueryType.LARGE
+    ),
+    FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_INSTANCES(
+            "SELECT ?class (COUNT(?x) as ?instances) WHERE { <instanceValuesClause> <classValuesClause> ?y <property> ?x. ?x <classificationProperty> ?class. } GROUP BY ?class", QueryType.SMALL
+    ),
+    FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_INSTANCES_DISTINCT(
+            "SELECT ?class (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?y ?class WHERE { <instanceValuesClause> <classValuesClause> ?y <property> ?x. ?x <classificationProperty> ?class. }}} GROUP BY ?class", QueryType.SMALL
     ),
     FIND_PROPERTY_TARGET_TRIPLE_COUNT(
             "SELECT (COUNT(?x) as ?instances) WHERE {?x <property> ?y. ?y <classificationProperty> <targetClass>. }", QueryType.SMALL
     ),
     FIND_PROPERTY_TARGET_TRIPLE_COUNT_DISTINCT(
-            "SELECT (COUNT(?x) as ?instances) WHERE { {SELECT DISTINCT ?x WHERE { ?x <property> ?y. ?y <classificationProperty> <targetClass>. }}}", QueryType.SMALL
-    ),
-    FIND_PROPERTY_TARGET_TRIPLE_COUNT_WITH_LIMITS(
-            "SELECT (COUNT(?x) as ?instances) WHERE { { SELECT ?y WHERE {?y <classificationProperty> <targetClass>. } LIMIT <limit> } ?x <property> ?y. }", QueryType.SMALL
-    ),
-    FIND_PROPERTY_TARGET_TRIPLE_COUNT_WITH_LIMITS_DISTINCT(
-            "SELECT (COUNT(?x) as ?instances) WHERE { SELECT DISTINCT ?x ?y WHERE {{ SELECT DISTINCT ?y WHERE {?y <classificationProperty> <targetClass>. } LIMIT <limit> } ?x <property> ?y. }}", QueryType.SMALL
+            "SELECT (COUNT(?x) as ?instances) WHERE { {SELECT DISTINCT ?x ?y WHERE { ?x <property> ?y. ?y <classificationProperty> <targetClass>. }}}", QueryType.SMALL
     ),
 
     CHECK_CLASS_AS_PROPERTY_TARGET(
@@ -277,8 +289,45 @@ public enum SchemaExtractorQueries {
     FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS(
             "SELECT ?property (COUNT(?y) as ?instances) WHERE { <valuesClause> ?y <classificationProperty> <targetClass> . ?x ?property ?y . } GROUP BY ?property", QueryType.LARGE
     ),
+    FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_DISTINCT(
+            "SELECT ?property (COUNT(?y) as ?instances) WHERE { { SELECT DISTINCT ?x ?property ?y WHERE { <valuesClause> ?y <classificationProperty> <targetClass> . ?x ?property ?y . }}} GROUP BY ?property", QueryType.LARGE
+    ),
     FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_WITH_LIMITS(
-            "SELECT ?property (COUNT(?y) as ?instances) WHERE { <valuesClause> { SELECT ?y WHERE { ?y <classificationProperty> <targetClass> } LIMIT <limit> } ?x ?property ?y . } GROUP BY ?property", QueryType.LARGE
+            "SELECT ?property (COUNT(?y) as ?instances) WHERE { <valuesClause> { SELECT DISTINCT ?y WHERE { ?y <classificationProperty> <targetClass> } LIMIT <limit> } ?x ?property ?y . } GROUP BY ?property", QueryType.LARGE
+    ),
+    FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_WITH_LIMITS_DISTINCT(
+            "SELECT ?property (COUNT(?y) as ?instances) WHERE { { SELECT DISTINCT ?x ?property ?y WHERE { <valuesClause> { SELECT DISTINCT ?y WHERE { ?y <classificationProperty> <targetClass> } LIMIT <limit> } ?x ?property ?y . }}} GROUP BY ?property", QueryType.LARGE
+    ),
+    FIND_INSTANCE_INCOMING_PROPERTIES(
+            "SELECT ?property (COUNT(?x) as ?instances) WHERE { <instanceValuesClause> <valuesClause> ?y ?property ?x . } GROUP BY ?property", QueryType.SMALL
+    ),
+    FIND_INSTANCE_INCOMING_PROPERTIES_DISTINCT(
+            "SELECT ?property (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?property ?y WHERE { <instanceValuesClause> <valuesClause> ?y ?property ?x . }}} GROUP BY ?property", QueryType.SMALL
+    ),
+
+    FIND_PROPERTY_SUBJECTS_INSTANCES(
+            "SELECT DISTINCT ?x WHERE { ?x <property> ?y. }", QueryType.LARGE
+    ),
+    FIND_PROPERTY_OBJECTS_INSTANCES(
+            "SELECT DISTINCT ?x WHERE { ?y <property> ?x. }", QueryType.LARGE
+    ),
+    FIND_CLASS_INSTANCES(
+            "SELECT DISTINCT ?x WHERE { ?x <classificationProperty> <class>. }", QueryType.LARGE
+    ),
+    FIND_CLASS_INSTANCES_WITH_LIMIT(
+            "SELECT DISTINCT ?x WHERE { ?x <classificationProperty> <class>. } LIMIT <limit>", QueryType.LARGE
+    ),
+    FIND_CLASS_IRI_INSTANCES_WITH_LIMIT(
+            "SELECT DISTINCT ?x WHERE { ?x <classificationProperty> <class>. FILTER(isIRI(?x)) } LIMIT <limit>", QueryType.LARGE
+    ),
+    CHECK_PROPERTY_BLANK_SUBJECTS(
+            "SELECT ?x WHERE { ?x <property> ?y. FILTER(isBlank(?x)) } LIMIT 1", QueryType.SMALL
+    ),
+    CHECK_PROPERTY_BLANK_OBJECTS(
+            "SELECT ?y WHERE { ?x <property> ?y. FILTER(isBlank(?y)) } LIMIT 1", QueryType.SMALL
+    ),
+    CHECK_CLASS_BLANK_INSTANCES(
+            "SELECT ?x WHERE { ?x <classificationProperty> <class>. FILTER(isBlank(?x)) } LIMIT 1", QueryType.SMALL
     ),
 
     FIND_PROPERTY_SOURCE_TARGET_PAIRS(
