@@ -22,6 +22,13 @@ public enum SchemaExtractorQueries {
             "SELECT (COUNT(DISTINCT ?x) as ?instances) WHERE { ?x <classificationProperty> <classA>. }", QueryType.LARGE
     ),
 
+    COUNT_INCOMING_TRIPLES_FOR_CLASSES(
+            "SELECT ?class (COUNT(*) AS ?instances) WHERE { <classValuesClause> ?x <classificationProperty> ?class . ?s ?p ?x . } GROUP BY ?class", QueryType.LARGE
+    ),
+    COUNT_INCOMING_TRIPLES_FOR_CLASS(
+            "SELECT (COUNT(*) AS ?instances) WHERE { ?x <classificationProperty> <class> . ?s ?p ?x . }", QueryType.SMALL
+    ),
+
     FIND_INTERSECTION_CLASSES_FOR_KNOWN_CLASS(
             "SELECT ?classB (COUNT(?x) as ?instances) WHERE { <valuesClause> " + "\n\t"
                     + "?x <classificationPropertyA> ?classA." + "\n\t"
