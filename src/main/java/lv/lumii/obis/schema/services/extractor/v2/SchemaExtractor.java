@@ -370,7 +370,7 @@ public class SchemaExtractor {
                     if (classNameObject == null) {
                         continue;
                     }
-                    SchemaClass clazz = findClass(classes, classNameObject.getValue());
+                    SchemaClass clazz = findClassByFullName(classes, classNameObject.getFullName());
                     if (clazz != null) {
                         Long distinctCount = SchemaUtil.getLongValueFromString(queryResult.getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
                         if (distinctCount > 0L) {
@@ -417,7 +417,7 @@ public class SchemaExtractor {
                 if (!isNotExcludedResource(classNameObject.getValue(), request.getExcludedNamespaces())) {
                     continue;
                 }
-                if (findClass(classes, classNameObject.getValue()) == null) {
+                if (findClassByFullName(classes, classNameObject.getFullName()) == null) {
                     boolean addedClass = readInstanceCountForClass(request, schema, classNameObject, classificationProperty, classes);
                     if (addedClass) classesFromSimpleQuery++;
                 }
@@ -505,6 +505,7 @@ public class SchemaExtractor {
                 classEntry.setFullName(classNameObject.getFullName());
                 classEntry.setNamespace(classNameObject.getNamespace());
                 classEntry.setDataType(classNameObject.getDataType());
+                classEntry.setLanguage(classNameObject.getLanguage());
                 classEntry.setIsLiteral(classNameObject.getIsLiteral());
             } else {
                 setLocalNameAndNamespace(className, classEntry);
@@ -5514,6 +5515,11 @@ public class SchemaExtractor {
             findSuperClass(schema, currentClass, entry.getValue(), neighbors, classesGraph, classes, request);
 
         }
+    }
+
+    // Match endpoint results by the complete RDF term so classes with the same text retain their own statistics.
+    private SchemaClass findClassByFullName(@Nonnull List<SchemaClass> classes, @Nullable String fullName) {
+        return classes.stream().filter(clazz -> clazz.getFullName().equals(fullName)).findFirst().orElse(null);
     }
 
     protected SchemaClass findClass(@Nonnull List<SchemaClass> classes, @Nullable String className) {

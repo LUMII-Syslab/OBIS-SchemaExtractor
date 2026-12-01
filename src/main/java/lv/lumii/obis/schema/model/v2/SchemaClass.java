@@ -31,6 +31,8 @@ public class SchemaClass extends SchemaElement {
 
     private String dataType;
 
+    private String language;
+
     private Boolean isLiteral;
 
     private Boolean propertiesInSchema;
