@@ -101,9 +101,11 @@ public class SchemaExtractor {
         request.setGetMethodAvailable(null);
         request.setPostMethodAvailable(null);
         request.setPostMethod(Boolean.FALSE);
-        boolean getAvailable = sparqlEndpointProcessor.checkEndpointHealthQuery(request);
+        QueryResponse getResponse = sparqlEndpointProcessor.checkEndpointHealth(request);
+        boolean getAvailable = SparqlEndpointProcessor.isHealthy(getResponse);
         request.setPostMethod(Boolean.TRUE);
-        boolean postAvailable = sparqlEndpointProcessor.checkEndpointHealthQuery(request);
+        QueryResponse postResponse = sparqlEndpointProcessor.checkEndpointHealth(request);
+        boolean postAvailable = SparqlEndpointProcessor.isHealthy(postResponse);
         request.setGetMethodAvailable(getAvailable);
         request.setPostMethodAvailable(postAvailable);
         if (getAvailable || postAvailable) {
@@ -114,10 +116,18 @@ public class SchemaExtractor {
             return;
         }
 
-        String stoppingError = String.format("The endpoint [ %s ] is not available for GET and POST requests, stopping the schema extraction for the request [ %s ]",
-                SchemaUtil.getEndpointLinkText(request.getEndpointUrl(), request.getGraphName()), request.getCorrelationId());
+        String stoppingError = ObjectUtils.firstNonNull(certificateError(getResponse), certificateError(postResponse));
+        if (stoppingError == null) {
+            stoppingError = String.format("The endpoint [ %s ] is not available for GET and POST requests, stopping the schema extraction for the request [ %s ]",
+                    SchemaUtil.getEndpointLinkText(request.getEndpointUrl(), request.getGraphName()), request.getCorrelationId());
+        }
         log.error(stoppingError);
         throw new SparqlEndpointException(stoppingError);
+    }
+
+    @Nullable
+    private static String certificateError(QueryResponse response) {
+        return response.getQueryResponseError() == null ? null : response.getQueryResponseError().getCertificateError();
     }
 
     protected void buildClasses(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorClassNodeInfo> graphOfClasses) {

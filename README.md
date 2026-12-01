@@ -149,3 +149,9 @@ java -jar schema-extractor-exec.jar
 If you are using IntelliJ IDEA, you can start the application by running `SchemaExtractorApplication.java` directly.
 
 After startup, Swagger UI is available at [http://localhost:8080/swagger-ui.html](http://localhost:8080/swagger-ui.html).
+
+### HTTPS trust for SPARQL endpoints
+
+The extractor adds the bundled HARICA TLS RSA Root CA 2021 to the JVM's configured trust roots for SPARQL requests. This covers endpoints such as Foodie Cloud when their server certificate chain ends at that root.
+
+For endpoints using a different root CA that your JVM does not trust, place an independently verified root certificate in the `certs` folder of the extractor's working directory and restart it. The extractor reads PEM and DER certificates with `.pem`, `.crt` or `.cer` extensions. Set `--schema-extractor.trusted-certs-dir=<folder>` to use another directory or `--schema-extractor.trusted-certs-dir=` to use the JVM trust roots alone.

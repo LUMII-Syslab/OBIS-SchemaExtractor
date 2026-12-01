@@ -12,6 +12,7 @@ public class QueryResponseError {
 
     private int errorStatusCode;
     private String responseMessage;
+    private String certificateError;
 
     public QueryResponseError(int errorStatusCode, String responseMessage) {
         this.errorStatusCode = errorStatusCode;

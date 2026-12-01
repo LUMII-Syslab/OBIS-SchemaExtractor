@@ -125,6 +125,12 @@ public class SparqlEndpointProcessor {
 
     // Honor explicit initial probes while preferring known-available POST for later health checks without changing regular-query selection.
     public boolean checkEndpointHealthQuery(@Nonnull SchemaExtractorRequestDto request) {
+        return isHealthy(checkEndpointHealth(request));
+    }
+
+    // Retain the probe result so an initial TLS certificate failure can be reported to the caller.
+    @Nonnull
+    public QueryResponse checkEndpointHealth(@Nonnull SchemaExtractorRequestDto request) {
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(ENDPOINT_HEALTH_CHECK.getSparqlQuery(), ENDPOINT_HEALTH_CHECK);
         SparqlEndpointConfig config = new SparqlEndpointConfig(request.getCorrelationId(), request.getEndpointUrl(), request.getGraphName(), request.getEnableLogging(),
                 request.getPostMethodAvailable() == null ? request.getPostMethod() : request.getPostMethodAvailable(),
@@ -149,6 +155,10 @@ public class SparqlEndpointProcessor {
             log.info("The endpoint is using Accept header = " + request.getAcceptHeaderForSparqlResults());
         }
 
+        return response;
+    }
+
+    public static boolean isHealthy(@Nonnull QueryResponse response) {
         return !response.hasErrors() && !response.getResults().isEmpty();
     }
 
@@ -165,8 +175,7 @@ public class SparqlEndpointProcessor {
         SparqlEndpointConfig healthConfig = new SparqlEndpointConfig(config.getCorrelationId(), config.getEndpointUrl(), config.getGraphName(), config.isEnableLogging(),
                 config.getPostMethodAvailable() == null ? config.isPostRequest() : config.getPostMethodAvailable(),
                 config.getAcceptHeaderForSparqlResults(), healthCheckTimeout(config.getTimeout()), config.getDelayOnFailure(), config.getWaitingTimeForEndpoint());
-        QueryResponse response = read(healthConfig, queryBuilder, false);
-        return !response.hasErrors() && !response.getResults().isEmpty();
+        return isHealthy(read(healthConfig, queryBuilder, false));
     }
 
     private static long healthCheckTimeout(@Nullable Long queryTimeout) {
@@ -253,6 +262,11 @@ public class SparqlEndpointProcessor {
                 response.setQueryResponseError(new QueryResponseError(httpStatus, httpException.getResponseMessage()));
             } else {
                 response.setQueryResponseError(new QueryResponseError(500, e.getMessage()));
+            }
+            String certificateError = CertificateErrors.describe(e, request.getEndpointUrl(), request.getGraphName());
+            if (certificateError != null) {
+                response.getQueryResponseError().setCertificateError(certificateError);
+                if (withRetry) log.error("{}", certificateError);
             }
             String failureStatus = httpStatus > 0 ? "HTTP " + httpStatus : "no HTTP status, " + e.getClass().getSimpleName();
             String loggedError = emptyHttp200 ? "Empty SELECT response body" : sparqlQuery.equals(loggedQuery) ? e.getMessage() : failureStatus;
