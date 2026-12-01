@@ -2847,7 +2847,6 @@ public class SchemaExtractor {
             });
         } else {
             List<SchemaExtractorPropertyNodeInfo> orderedProperties = new ArrayList<>(properties.values());
-            SchemaExtractorQueries checkQuery = getPropertyRelationCheckQuery(linkType);
             for (int i = 0; i < orderedProperties.size(); i++) {
                 SchemaExtractorPropertyNodeInfo property = orderedProperties.get(i);
                 boolean propertyComplete = getPropertyRelationQuality(property, linkType) == QUALITY_OK;
@@ -2870,8 +2869,8 @@ public class SchemaExtractor {
                         }
                         continue;
                     }
-                    SparqlQueryBuilder queryBuilder = buildPropertyRelationQuery(checkQuery, property, linkType, request)
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, otherProperty.getPropertyName(), false);
+                    SparqlQueryBuilder queryBuilder = buildPropertyRelationPairQuery(getPropertyRelationCheckQuery(property, otherProperty, linkType),
+                            property, otherProperty, linkType, request);
                     QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
                     if (queryResponse.hasErrors()) {
                         unresolvedPairs.merge(property.getPropertyName(), 1, Integer::sum);
@@ -2922,15 +2921,13 @@ public class SchemaExtractor {
     private void determinePropertyRelationPairCounts(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyNodeInfo otherProperty,
                                                      @Nonnull SchemaExtractorPropertyRelatedPropertyInfo link, @Nullable SchemaExtractorPropertyRelatedPropertyInfo reverseLink,
                                                      @Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
-        SchemaExtractorQueries countQuery = getPropertyRelationCountQuery(request, linkType);
-        SparqlQueryBuilder queryBuilder = buildPropertyRelationQuery(countQuery, property, linkType, request)
-                .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, otherProperty.getPropertyName(), false);
+        SchemaExtractorQueries countQuery = getPropertyRelationCountQuery(property, otherProperty, linkType, request);
+        SparqlQueryBuilder queryBuilder = buildPropertyRelationPairQuery(countQuery, property, otherProperty, linkType, request);
         Long count = readPropertyRelationPairCount(queryBuilder, request);
         SparqlQueryBuilder reverseQueryBuilder = null;
         Long reverseCount = null;
         if (reverseLink != null) {
-            reverseQueryBuilder = buildPropertyRelationQuery(countQuery, otherProperty, linkType, request)
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, property.getPropertyName(), false);
+            reverseQueryBuilder = buildPropertyRelationPairQuery(countQuery, otherProperty, property, linkType, request);
             reverseCount = readPropertyRelationPairCount(reverseQueryBuilder, request);
         }
         if (count != null) {
@@ -3044,7 +3041,7 @@ public class SchemaExtractor {
         }
         if (linkType == SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing) {
             count = property.getDistinctSubjectsCount();
-        } else if (Long.valueOf(0L).equals(property.getDataTripleCount())) {
+        } else if (hasNoLiteralObjects(property)) {
             count = getPropertyRelationPopulationSize(property, linkType);
         }
         return count != null && count > 0;
@@ -3053,8 +3050,13 @@ public class SchemaExtractor {
     // The literal objects are excluded from the objects of P, unless P is known to have no literal objects
     @Nonnull
     private String getPropertyRelationObjectFilter(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
-        return linkType == SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing || Long.valueOf(0L).equals(property.getDataTripleCount())
+        return linkType == SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing || hasNoLiteralObjects(property)
                 ? StringUtils.EMPTY : "FILTER(!isLiteral(?x))";
+    }
+
+    // P is known to have no literal objects (not if the count is unknown)
+    private static boolean hasNoLiteralObjects(@Nonnull SchemaExtractorPropertyNodeInfo property) {
+        return Long.valueOf(0L).equals(property.getDataTripleCount());
     }
 
     @Nonnull
@@ -3063,6 +3065,14 @@ public class SchemaExtractor {
         return new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_OBJECT_FILTER, getPropertyRelationObjectFilter(property, linkType));
+    }
+
+    @Nonnull
+    private SparqlQueryBuilder buildPropertyRelationPairQuery(@Nonnull SchemaExtractorQueries query, @Nonnull SchemaExtractorPropertyNodeInfo property,
+                                                              @Nonnull SchemaExtractorPropertyNodeInfo otherProperty,
+                                                              @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType, @Nonnull SchemaExtractorRequestDto request) {
+        return buildPropertyRelationQuery(query, property, linkType, request)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, otherProperty.getPropertyName(), false);
     }
 
     // Adds the link if it is not there; the count and the count base are set only if withCounts is set and the link has no count yet
@@ -3113,20 +3123,26 @@ public class SchemaExtractor {
         }
     }
 
+    // Common objects of P and Q: the literals have to be filtered out only if both properties can have literal objects
     @Nonnull
-    private SchemaExtractorQueries getPropertyRelationCheckQuery(@Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+    private SchemaExtractorQueries getPropertyRelationCheckQuery(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyNodeInfo otherProperty,
+                                                                 @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
         return switch (linkType) {
             case outgoing -> CHECK_PROPERTY_OUTGOING_PROPERTY;
-            case incoming -> CHECK_PROPERTY_INCOMING_PROPERTY;
+            case incoming -> hasNoLiteralObjects(property) || hasNoLiteralObjects(otherProperty)
+                    ? CHECK_PROPERTY_INCOMING_PROPERTY : CHECK_PROPERTY_INCOMING_PROPERTY_NONLITERAL;
             case follower -> CHECK_PROPERTY_FOLLOWER;
         };
     }
 
     @Nonnull
-    private SchemaExtractorQueries getPropertyRelationCountQuery(@Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+    private SchemaExtractorQueries getPropertyRelationCountQuery(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyNodeInfo otherProperty,
+                                                                 @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType, @Nonnull SchemaExtractorRequestDto request) {
         return switch (linkType) {
             case outgoing -> selectQuery(request.getExactCountCalculations(), CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES, CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES_DISTINCT);
-            case incoming -> selectQuery(request.getExactCountCalculations(), CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES, CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_DISTINCT);
+            case incoming -> hasNoLiteralObjects(property) || hasNoLiteralObjects(otherProperty)
+                    ? selectQuery(request.getExactCountCalculations(), CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES, CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_DISTINCT)
+                    : selectQuery(request.getExactCountCalculations(), CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_NONLITERAL, CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_DISTINCT_NONLITERAL);
             case follower -> selectQuery(request.getExactCountCalculations(), CHECK_PROPERTY_FOLLOWER_TRIPLES, CHECK_PROPERTY_FOLLOWER_TRIPLES_DISTINCT);
         };
     }

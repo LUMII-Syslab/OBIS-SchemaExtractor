@@ -34,7 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
 /**
- * Property-property relation checks (#505, development-plus 955fa15 and be93db4) against an in-memory SPARQL endpoint, where selected
+ * Property-property relation checks (#505, development-plus 955fa15, be93db4 and 3c5306d) against an in-memory SPARQL endpoint, where selected
  * queries fail. P is the reference property, Q the other property.
  * Data: s1..s3 -a-> o1..o3; s1, s2, w0..w3 -b-> literal; o1, o2 -c-> t1, t2; x1 -d-> o1; s1 -m-> o1, s2 -m-> literal;
  * g0..g1499 -big-> h0..h1499 and -e-> literal; w0..w3 -sm-> k0..k3; s1 and a blank node -r-> literal; s1 rdf:type K.
@@ -269,6 +269,103 @@ class SchemaExtractorPropertyRelationChecksTest {
         assertThat(endpoint.getExecutedQueries()).anyMatch(query -> query.contains("VALUES ?x { " + iri("o1") + " }") && query.contains("?y ?property ?x"));
     }
 
+    @ParameterizedTest
+    @EnumSource(value = SchemaExtractorRequestDto.PropertyRelationsCheckMode.class)
+    void incomingPairIsFilteredOnlyIfBothPropertiesCanHaveLiterals(SchemaExtractorRequestDto.PropertyRelationsCheckMode mode) {
+        addPropertiesWithCommonLiterals();
+        failIncomingDiscovery();
+        SchemaExtractorRequestDto request = request();
+        request.setPropertyPropertyLinkCheckBackupMode(mode);
+
+        Schema schema = run("incoming-pairs-" + mode, request);
+
+        if (mode == SchemaExtractorRequestDto.PropertyRelationsCheckMode.limits) {
+            assertThat(endpoint.getExecutedQueries()).noneMatch(SchemaExtractorPropertyRelationChecksTest::isPairCheck);
+            return;
+        }
+        // m, n and q have literal objects: their pairs are checked with the literal filter; n shares only a literal with m and q
+        assertThat(incomingPairChecks("m", "n")).singleElement().asString().contains("FILTER(!isLiteral(?x))");
+        assertThat(incomingPairChecks("m", "q")).singleElement().asString().contains("FILTER(!isLiteral(?x))");
+        assertThat(link(property(schema, "m"), INCOMING, "n")).isNull();
+        assertThat(link(property(schema, "q"), INCOMING, "n")).isNull();
+        // a and d have no literal objects: no filter, also in the pairs with m, independently of the order of the pair
+        assertThat(incomingPairChecks("a", "d")).singleElement().asString().doesNotContain("FILTER");
+        assertThat(incomingPairChecks("a", "m")).singleElement().asString().doesNotContain("FILTER");
+        assertThat(incomingPairChecks("m", "sm")).singleElement().asString().doesNotContain("FILTER");
+        for (String other : List.of("a", "c", "d", "m", "n", "q", "sm")) {
+            assertThat(quality(property(schema, other), INCOMING)).as(other).isEqualTo(7);
+        }
+        if (mode == SchemaExtractorRequestDto.PropertyRelationsCheckMode.limitsPlus) {
+            // the common literal of m and q is not counted
+            assertThat(link(property(schema, "m"), INCOMING, "q")).isEqualTo(link("q", 1L, null));
+            assertThat(link(property(schema, "q"), INCOMING, "m")).isEqualTo(link("m", 1L, null));
+            assertThat(incomingPairCounts("m", "q")).hasSize(2).allMatch(query -> query.contains("FILTER(!isLiteral(?x))"));
+            assertThat(link(property(schema, "a"), INCOMING, "m")).isEqualTo(link("m", 1L, null));
+            assertThat(link(property(schema, "m"), INCOMING, "a")).isEqualTo(link("a", 1L, null));
+            assertThat(incomingPairCounts("a", "m")).hasSize(2).noneMatch(query -> query.contains("FILTER"));
+        } else {
+            assertThat(link(property(schema, "m"), INCOMING, "q")).isEqualTo(link("q", null, null));
+            assertThat(incomingPairCounts("m", "q")).isEmpty();
+        }
+    }
+
+    @Test
+    void incomingPairCountsInDistinctMode() {
+        addPropertiesWithCommonLiterals();
+        failIncomingDiscovery();
+        SchemaExtractorRequestDto request = request();
+        request.setExactCountCalculations(SchemaExtractorRequestDto.DistinctQueryMode.yes);
+
+        Schema schema = run("incoming-pairs-distinct", request);
+
+        assertThat(link(property(schema, "m"), INCOMING, "q")).isEqualTo(link("q", 1L, null));
+        assertThat(incomingPairCounts("m", "q")).hasSize(2)
+                .allMatch(query -> query.startsWith("SELECT (COUNT(*) as ?instances) WHERE { { SELECT DISTINCT ?x ?y") && query.contains("FILTER(!isLiteral(?x))"));
+        assertThat(link(property(schema, "m"), INCOMING, "a")).isEqualTo(link("a", 1L, null));
+        assertThat(incomingPairCounts("a", "m")).hasSize(2)
+                .allMatch(query -> query.startsWith("SELECT (COUNT(*) as ?instances) WHERE { { SELECT DISTINCT ?x ?y") && !query.contains("FILTER"));
+    }
+
+    @Test
+    void unknownLiteralCountIsTreatedAsPossibleLiterals() {
+        addPropertiesWithCommonLiterals();
+        failIncomingDiscovery();
+        // m: the literal count and the literal check fail (count unknown); q: only the literal count fails (literals exist, count -1)
+        endpoint.failWhen(query -> query.contains("?x " + iri("m") + " ?y. FILTER(isLiteral(?y))"));
+        endpoint.failWhen(query -> query.contains("COUNT") && query.contains("?x " + iri("q") + " ?y. FILTER(isLiteral(?y))"));
+
+        Schema schema = run("incoming-pairs-unknown", request());
+
+        assertThat(property(schema, "m").getDataTripleCount()).isNull();
+        assertThat(property(schema, "q").getDataTripleCount()).isNull();
+        assertThat(incomingPairChecks("m", "n")).singleElement().asString().contains("FILTER(!isLiteral(?x))");
+        assertThat(incomingPairChecks("m", "q")).singleElement().asString().contains("FILTER(!isLiteral(?x))");
+        assertThat(incomingPairChecks("a", "m")).singleElement().asString().doesNotContain("FILTER");
+        assertThat(incomingPairChecks("a", "q")).singleElement().asString().doesNotContain("FILTER");
+        assertThat(link(property(schema, "m"), INCOMING, "q")).isEqualTo(link("q", 1L, null));
+        assertThat(link(property(schema, "m"), INCOMING, "n")).isNull();
+    }
+
+    @Test
+    void failedIncomingPairQueriesAreReportedWithTheExecutedTemplate() {
+        addPropertiesWithCommonLiterals();
+        failIncomingDiscovery();
+        // the checks of (m, n) and (a, c) and all counts of (m, q) and (a, m) fail
+        endpoint.failWhen(query -> isPairCheck(query) && isIncomingPair(query, "m", "n"));
+        endpoint.failWhen(query -> isPairCheck(query) && isIncomingPair(query, "a", "c"));
+        endpoint.failWhen(query -> query.contains("COUNT") && (isIncomingPair(query, "m", "q") || isIncomingPair(query, "a", "m")));
+
+        Schema schema = run("incoming-pairs-failed", request());
+
+        assertThat(schema.getMessages()).filteredOn(message -> message.getMessageLevel() == WARNING && isType(message, "STRUCT")).extracting(SchemaExtractorMessage::getQueryName)
+                .containsExactlyInAnyOrder("CHECK_PROPERTY_INCOMING_PROPERTY_NONLITERAL", "CHECK_PROPERTY_INCOMING_PROPERTY");
+        assertThat(schema.getMessages()).filteredOn(message -> message.getMessageLevel() == MESSAGE && isType(message, "COUNT")).extracting(SchemaExtractorMessage::getQueryName)
+                .containsExactlyInAnyOrder("CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_NONLITERAL", "CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_NONLITERAL",
+                        "CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES", "CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES");
+        assertThat(link(property(schema, "m"), INCOMING, "q")).isEqualTo(link("q", null, null));
+        assertThat(link(property(schema, "a"), INCOMING, "m")).isEqualTo(link("m", null, null));
+    }
+
     @Test
     void distinctModeUsesDistinctTemplates() {
         endpoint.failWhen(fullQuery(OUTGOING, "b")).failWhen(fullQuery(OUTGOING, "sm"));
@@ -378,6 +475,34 @@ class SchemaExtractorPropertyRelationChecksTest {
         }
         model.createResource().addProperty(r, "1");
         return model;
+    }
+
+    // y0 -n-> z1 and the literal of m; y1 -q-> o1 and the literal of m: m and q have the common objects o1 and the literal, n only the literal
+    private void addPropertiesWithCommonLiterals() {
+        Property n = data.createProperty(NS + "n");
+        Property q = data.createProperty(NS + "q");
+        data.createResource(NS + "y0").addProperty(n, data.createResource(NS + "z1")).addProperty(n, "lit");
+        data.createResource(NS + "y1").addProperty(q, data.createResource(NS + "o1")).addProperty(q, "lit");
+    }
+
+    // no incoming relation query and no instance query works: all incoming pairs are left for the individual checks
+    private void failIncomingDiscovery() {
+        endpoint.failWhen(query -> query.contains("?p2 ?x"));
+        endpoint.failWhen(query -> query.contains("VALUES ?x") && query.contains("?y ?property ?x"));
+    }
+
+    // a query about the common objects of two properties, in any order
+    private static boolean isIncomingPair(String query, String localName, String otherLocalName) {
+        return List.of(List.of(localName, otherLocalName), List.of(otherLocalName, localName)).stream()
+                .anyMatch(pair -> query.matches("(?s).*\\[\\] " + iri(pair.get(0)) + " \\?x .*(\\[\\]|\\?y) " + iri(pair.get(1)) + " \\?x.*"));
+    }
+
+    private List<String> incomingPairChecks(String localName, String otherLocalName) {
+        return endpoint.getExecutedQueries().stream().filter(query -> isPairCheck(query) && isIncomingPair(query, localName, otherLocalName)).distinct().toList();
+    }
+
+    private List<String> incomingPairCounts(String localName, String otherLocalName) {
+        return endpoint.getExecutedQueries().stream().filter(query -> query.contains("COUNT") && isIncomingPair(query, localName, otherLocalName)).distinct().toList();
     }
 
     // the full (not LIMIT) relation query of the reference property
