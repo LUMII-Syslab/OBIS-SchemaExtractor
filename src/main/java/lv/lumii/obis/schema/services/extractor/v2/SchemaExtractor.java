@@ -3483,7 +3483,6 @@ public class SchemaExtractor {
         final Map<String, SchemaExtractorPropertyRelatedPropertyInfo> links = new LinkedHashMap<>();
         int quality;
         int unresolved;
-        boolean outsideResolved;
         Long limit;
 
         PropertyRelationState(List<SchemaExtractorPropertyRelatedPropertyInfo> relatedProperties, int quality) {
@@ -3687,18 +3686,17 @@ public class SchemaExtractor {
                 PropertyRelationState state = states.get(property.getPropertyName());
                 if (state.quality != 7 && propertyRelationKnownNonempty(property, type) && !state.links.containsKey(property.getPropertyName())) {
                     propertyRelationLink(state, property.getPropertyName(), type);
-                    state.outsideResolved = true;
                 }
                 for (String name : new ArrayList<>(state.links.keySet())) {
                     PropertyRelationState reverse = states.get(name);
                     if (reverse != null && !reverse.links.containsKey(property.getPropertyName())) {
                         propertyRelationLink(reverse, property.getPropertyName(), type);
-                        reverse.outsideResolved = true;
                     }
                 }
             }
         }
-        if (request.getPropertyPropertyLinkCheckBackupMode() == SchemaExtractorRequestDto.PropertyRelationsCheckMode.limits) {
+        boolean limitsOnly = request.getPropertyPropertyLinkCheckBackupMode() == SchemaExtractorRequestDto.PropertyRelationsCheckMode.limits;
+        if (limitsOnly) {
             // Derive unresolved totals from completeness and sparse positives without traversing all property pairs.
             int incomplete = (int) states.values().stream().filter(state -> state.quality != 7).count();
             states.values().forEach(state -> {
@@ -3718,11 +3716,7 @@ public class SchemaExtractor {
                     SchemaExtractorPropertyNodeInfo other = ordered.get(j);
                     PropertyRelationState reverse = states.get(other.getPropertyName());
                     if (state.links.containsKey(other.getPropertyName())) continue;
-                    if (state.quality == 7 || symmetric && reverse.quality == 7) {
-                        if (state.quality != 7) state.outsideResolved = true;
-                        if (symmetric && reverse.quality != 7) reverse.outsideResolved = true;
-                        continue;
-                    }
+                    if (state.quality == 7 || symmetric && reverse.quality == 7) continue;
                     SparqlQueryBuilder query = propertyRelationPairQuery(request, property, other, type, check);
                     QueryResponse response = sparqlEndpointProcessor.read(request, query);
                     if (response.hasErrors()) {
@@ -3732,8 +3726,6 @@ public class SchemaExtractor {
                                 property.getPropertyName(), other.getPropertyName(), query);
                         continue;
                     }
-                    state.outsideResolved = true;
-                    if (symmetric) reverse.outsideResolved = true;
                     if (response.getResults().isEmpty()) continue;
                     propertyRelationLink(state, other.getPropertyName(), type);
                     if (symmetric) propertyRelationLink(reverse, property.getPropertyName(), type);
@@ -3748,10 +3740,8 @@ public class SchemaExtractor {
             PropertyRelationState state = states.get(name);
             int quality;
             if (state.unresolved == 0) quality = 7;
-            else if (state.quality >= 3) {
-                boolean outsideChecked = state.outsideResolved && request.getPropertyPropertyLinkCheckBackupMode() != SchemaExtractorRequestDto.PropertyRelationsCheckMode.limits;
-                quality = outsideChecked ? 4 : 3;
-            } else quality = classPropertyFailureQuality(state.unresolved, properties.size());
+            else if (state.quality >= 3) quality = limitsOnly ? 3 : 4;
+            else quality = classPropertyFailureQuality(state.unresolved, properties.size());
             quality = Math.max(state.quality, quality);
             setPropertyRelationQuality(property, type, quality);
             List<SchemaExtractorPropertyRelatedPropertyInfo> links = propertyRelationLinks(property, type);
