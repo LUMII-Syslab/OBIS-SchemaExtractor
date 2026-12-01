@@ -45,18 +45,17 @@ public class SchemaExtractor {
 
     private static final List<Long> sampleLimits = List.of(1000000L, 100000L, 10000L, 1000L);
 
-    private static final List<Long> limitsLarge = List.of(10000000L, 1000000L, 100000L, 10000L, 1000L);
-    private static final List<Long> sampleLimitsSmall = List.of(300L, 100L, 30L, 10L);
-
     private static final String PROPERTY_TYPE_PROCESSING = " - calculating property type %d/%d [%s]";
     private static final String PROPERTY_INITIAL_PROCESSING = " - calculating property subjects/objects and blank nodes %d/%d [%s]";
     private static final String PROPERTY_PROCESSING = " - processing property %d/%d [%s]";
 
     private static final String INVALID_URI = "invalidURI";
 
-    // Quality marks of the class-to-property checks (sourceClassesOK, targetClassesOK, outgoingPropertiesOK, incomingPropertiesOK):
+    // Quality marks of the class-to-property checks (sourceClassesOK, targetClassesOK, outgoingPropertiesOK, incomingPropertiesOK) and of the
+    // property-property checks (hasOutgoingPropertiesOK, hasIncomingPropertiesOK, hasFollowersOK):
     // 7 - success, 6 - manually checked (reserved), 5 - instance based check with some omissions, 4 - limit based success (outside checked),
-    // 3 - limit based success, outside skipped (reserved), 2/1/0 - by the count of failed class-property pair checks (see classPropertyFailureQuality)
+    // 3 - limit based success, outside skipped (reserved for the class-to-property checks), 2/1/0 - by the count of failed (unresolved) pair checks
+    // (see classPropertyFailureQuality); 1 is also an instance based property-property check with less than 30% of the instances covered
     private static final int QUALITY_OK = 7;
     private static final int QUALITY_INSTANCE_BASED = 5;
     private static final int QUALITY_LIMIT_BASED = 4;
@@ -866,6 +865,11 @@ public class SchemaExtractor {
         });
         determineClassPropertyLinks(schema, targetProperties, classBlankInstances, request, LinkedClassType.TARGET);
 
+        // property-property relations: after the class-to-property checks, for all properties together (the pairs are resolved after the discovery of all properties)
+        if (isTrue(request.getCalculatePropertyPropertyRelations())) {
+            determinePropertyPropertyRelations(schema, properties, request);
+        }
+
         // enrich property with detailed information
         currentPropertyInd = 1;
         for (Map.Entry<String, SchemaExtractorPropertyNodeInfo> entry : properties.entrySet()) {
@@ -916,14 +920,6 @@ public class SchemaExtractor {
 
             if (isFalse(SchemaExtractorRequestDto.ImportantIndexesMode.no.equals(request.getCalculateImportanceIndexes()))) {
                 determineImportanceIndexes(schema, property, schema.getClasses(), graphOfClasses, request, totalCountOfProperties);
-            }
-
-            if (isTrue(request.getCalculatePropertyPropertyRelations())) {
-                determineOutgoingProperties(schema, property, request, properties);
-                if (property.getObjectTripleCount() != null && property.getObjectTripleCount() != 0) {
-                    determineFollowers(schema, property, request, properties);
-                    determineIncomingProperties(schema, property, request, properties);
-                }
             }
 
             switch (request.getCalculateCardinalities()) {
@@ -1479,7 +1475,8 @@ public class SchemaExtractor {
         if (queryResponse.hasErrors()) {
             return null;
         }
-        Map<String, Long> counts = new HashMap<>();
+        // in the order of the result
+        Map<String, Long> counts = new LinkedHashMap<>();
         for (QueryResult queryResult : queryResponse.getResults()) {
             QueryResultObject keyObject = queryResult.getResultObject(keyBinding);
             Long count = withCounts ? parseCount(queryResult.getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT)) : null;
@@ -1523,13 +1520,9 @@ public class SchemaExtractor {
 
     protected boolean hasNoBlankNodes(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request,
                                       @Nonnull LinkedClassType direction) {
-        Boolean schemaHasBlankNodes = direction == LinkedClassType.SOURCE ? schema.getHasBlankNodeSubjects() : schema.getHasBlankNodeObjects();
-        Long blankNodes = direction == LinkedClassType.SOURCE ? property.getBlankNodeSubjects() : property.getBlankNodeObjects();
-        if (isFalse(schemaHasBlankNodes) || Long.valueOf(0L).equals(blankNodes)) {
-            return true;
-        }
-        if (blankNodes != null && blankNodes > 0) {
-            return false;
+        Boolean hasBlankNodes = getKnownBlankNodes(schema, property, direction);
+        if (hasBlankNodes != null) {
+            return !hasBlankNodes;
         }
         // the blank node statistics are not available - check the blank node presence
         SchemaExtractorQueries query = direction == LinkedClassType.SOURCE ? CHECK_PROPERTY_BLANK_SUBJECTS : CHECK_PROPERTY_BLANK_OBJECTS;
@@ -1537,6 +1530,20 @@ public class SchemaExtractor {
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
         return !queryResponse.hasErrors() && queryResponse.getResults().isEmpty();
+    }
+
+    // TRUE or FALSE if the blank node presence among the subjects (SOURCE) or objects (TARGET) of the property is known from the statistics, null otherwise
+    @Nullable
+    private Boolean getKnownBlankNodes(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull LinkedClassType direction) {
+        Boolean schemaHasBlankNodes = direction == LinkedClassType.SOURCE ? schema.getHasBlankNodeSubjects() : schema.getHasBlankNodeObjects();
+        Long blankNodes = direction == LinkedClassType.SOURCE ? property.getBlankNodeSubjects() : property.getBlankNodeObjects();
+        if (isFalse(schemaHasBlankNodes) || Long.valueOf(0L).equals(blankNodes)) {
+            return Boolean.FALSE;
+        }
+        if (blankNodes != null && blankNodes > 0) {
+            return Boolean.TRUE;
+        }
+        return null;
     }
 
     // The class blank node presence check result is shared by the SOURCE and TARGET checks
@@ -2618,13 +2625,31 @@ public class SchemaExtractor {
         });
     }
 
+    // Property-property relations (#505): for each relation type, the related properties of every reference property are discovered first
+    // (determineOutgoingProperties, determineIncomingProperties, determineFollowers), then the remaining pairs are resolved and the quality marks
+    // are set (checkPropertyRelationPairs). The common subject / common object pairs are resolved once for both properties.
+    protected void determinePropertyPropertyRelations(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
+                                                      @Nonnull SchemaExtractorRequestDto request) {
+        for (SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType : List.of(SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing,
+                SchemaExtractorPropertyRelatedPropertyInfo.LinkType.incoming, SchemaExtractorPropertyRelatedPropertyInfo.LinkType.follower)) {
+            for (SchemaExtractorPropertyNodeInfo property : properties.values()) {
+                switch (linkType) {
+                    case outgoing -> determineOutgoingProperties(schema, property, request, properties);
+                    case incoming -> determineIncomingProperties(schema, property, request, properties);
+                    case follower -> determineFollowers(schema, property, request, properties);
+                }
+            }
+            checkPropertyRelationPairs(schema, properties, request, linkType);
+        }
+    }
+
     protected void determineFollowers(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request,
                                       @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties) {
         log.info(request.getCorrelationId() + " - determinePropertyFollowers [" + property.getPropertyName() + "]");
         SchemaExtractorQueries mainQuery = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_FOLLOWERS, FIND_PROPERTY_FOLLOWERS_DISTINCT);
         SchemaExtractorQueries mainQueryLimits = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_FOLLOWERS_WITH_LIMITS, FIND_PROPERTY_FOLLOWERS_WITH_LIMITS_DISTINCT);
         Integer hasFollowersOK = executePropertyRelationsQueries(request, schema, properties, property, property.getFollowers(), SchemaExtractorPropertyRelatedPropertyInfo.LinkType.follower,
-                mainQuery, mainQueryLimits, CHECK_PROPERTY_FOLLOWER_TRIPLES, CHECK_PROPERTY_FOLLOWER, CHECK_PROPERTY_FOLLOWER_TRIPLES_LIMITS);
+                mainQuery, mainQueryLimits);
         property.setHasFollowersOK(hasFollowersOK);
     }
 
@@ -2634,7 +2659,7 @@ public class SchemaExtractor {
         SchemaExtractorQueries mainQuery = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_OUTGOING_PROPERTIES, FIND_PROPERTY_OUTGOING_PROPERTIES_DISTINCT);
         SchemaExtractorQueries mainQueryLimits = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_OUTGOING_PROPERTIES_WITH_LIMITS, FIND_PROPERTY_OUTGOING_PROPERTIES_WITH_LIMITS_DISTINCT);
         Integer hasOutgoingPropertiesOK = executePropertyRelationsQueries(request, schema, properties, property, property.getOutgoingProperties(), SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing,
-                mainQuery, mainQueryLimits, CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES, CHECK_PROPERTY_OUTGOING_PROPERTY, CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES_LIMITS);
+                mainQuery, mainQueryLimits);
         property.setHasOutgoingPropertiesOK(hasOutgoingPropertiesOK);
     }
 
@@ -2644,56 +2669,92 @@ public class SchemaExtractor {
         SchemaExtractorQueries mainQuery = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_INCOMING_PROPERTIES, FIND_PROPERTY_INCOMING_PROPERTIES_DISTINCT);
         SchemaExtractorQueries mainQueryLimits = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_INCOMING_PROPERTIES_WITH_LIMITS, FIND_PROPERTY_INCOMING_PROPERTIES_WITH_LIMITS_DISTINCT);
         Integer hasIncomingPropertiesOK = executePropertyRelationsQueries(request, schema, properties, property, property.getIncomingProperties(), SchemaExtractorPropertyRelatedPropertyInfo.LinkType.incoming,
-                mainQuery, mainQueryLimits, CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES, CHECK_PROPERTY_INCOMING_PROPERTY, CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_LIMITS);
+                mainQuery, mainQueryLimits);
         property.setHasIncomingPropertiesOK(hasIncomingPropertiesOK);
     }
 
     /**
-     * 0 - no or incomplete data
-     * 1 - low limit bound
-     * 2 - limit bound
-     * 3 - likely ok
-     * 5 - complete data
+     * Discovery of the related properties of the reference property P; the reference population is the distinct subjects of P (outgoing - common subjects)
+     * or the distinct non-literal objects of P (incoming - common objects, followers - an object of P is a subject of the other property).
+     * Returns the quality mark of the discovery: 7 - complete (full query, all instances of a small population, empty population),
+     * 5 / 1 - instance based with at least 30% / less than 30% of the instances covered, 3 - LIMIT or instance sample based, 0 - no result.
+     * The pairs not found here are resolved later in checkPropertyRelationPairs.
      */
     protected Integer executePropertyRelationsQueries(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
                                                       @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull List<SchemaExtractorPropertyRelatedPropertyInfo> relatedProperties,
                                                       @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType,
-                                                      @Nonnull SchemaExtractorQueries queryWithoutLimit, @Nonnull SchemaExtractorQueries queryWithLimit,
-                                                      SchemaExtractorQueries queryCheckCount, SchemaExtractorQueries queryCheck, SchemaExtractorQueries queryCheckCountLimit) {
+                                                      @Nonnull SchemaExtractorQueries queryWithoutLimit, @Nonnull SchemaExtractorQueries queryWithLimit) {
+        Long populationSize = getPropertyRelationPopulationSize(property, linkType);
+        if (Long.valueOf(0L).equals(populationSize)) {
+            return QUALITY_OK;
+        }
+        Set<String> otherProperties = properties.keySet().stream()
+                .filter(propertyName -> isNotExcludedResource(propertyName, request.getExcludedNamespaces())).collect(Collectors.toSet());
+        Map<String, SchemaExtractorPropertyRelatedPropertyInfo> links = new LinkedHashMap<>();
+        relatedProperties.forEach(link -> links.put(link.getPropertyName(), link));
 
-        SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(queryWithoutLimit.name()), queryWithoutLimit)
-                .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
+        // a) full query: a successful (also empty) response is the complete relation set
+        SparqlQueryBuilder queryBuilder = buildPropertyRelationQuery(queryWithoutLimit, property, linkType, request);
         updateValueClause(request, properties, queryBuilder);
+        Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY_OTHER, otherProperties, true);
+        if (counts != null) {
+            counts.forEach((propertyName, count) -> addPropertyRelationLink(links, propertyName, count, null, true, linkType));
+            relatedProperties.clear();
+            relatedProperties.addAll(links.values());
+            return QUALITY_OK;
+        }
+        addClassPropertyMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT, property.getPropertyName(), null, queryBuilder);
 
-        QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+        int quality = 0;
+        // only the first failed single instance query of the reference property and relation type is reported
+        Set<String> reportedProperties = new HashSet<>();
+        LinkedClassType direction = linkType == SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing ? LinkedClassType.SOURCE : LinkedClassType.TARGET;
+        // the blank node presence is checked by a query only for a small population
+        boolean noBlankNodes = isSmallEntity(populationSize) ? hasNoBlankNodes(schema, property, request, direction) : isFalse(getKnownBlankNodes(schema, property, direction));
 
-        if (isFalse(queryResponse.hasErrors())) {
-            updatedRelatedProperties(request, queryResponse, relatedProperties, linkType, null);
-            return 5;
-        } else {
-            if (SchemaExtractorRequestDto.PropertyRelationsCheckMode.none.equals(request.getPropertyPropertyLinkCheckBackupMode())) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), queryWithoutLimit.name(), queryBuilder.getQueryString()));
-                return 0;
-            }
-            if (SchemaExtractorRequestDto.PropertyRelationsCheckMode.limits.equals(request.getPropertyPropertyLinkCheckBackupMode())) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), queryWithoutLimit.name(), queryBuilder.getQueryString()));
-                return executeLimitQueries(request, schema, properties, property, relatedProperties, linkType, queryWithLimit);
-            }
-            if (SchemaExtractorRequestDto.PropertyRelationsCheckMode.limitsPlusSimple.equals(request.getPropertyPropertyLinkCheckBackupMode())) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), queryWithoutLimit.name(), queryBuilder.getQueryString()));
-                return executeLimitPlusSimpleQueries(request, schema, properties, property, relatedProperties, linkType, queryWithLimit, queryCheck);
-            }
-            if (SchemaExtractorRequestDto.PropertyRelationsCheckMode.detailsBase.equals(request.getPropertyPropertyLinkCheckBackupMode())) {
-                schema.getMessages().add(new SchemaExtractorMessage(INFO, property.getPropertyName(), queryWithoutLimit.name(), queryBuilder.getQueryString()));
-                return executeDetailsQueriesOption1(request, schema, properties, property, relatedProperties, linkType, queryCheckCount, queryCheck, queryCheckCountLimit);
-            }
-            if (SchemaExtractorRequestDto.PropertyRelationsCheckMode.details.equals(request.getPropertyPropertyLinkCheckBackupMode())) {
-                schema.getMessages().add(new SchemaExtractorMessage(INFO, property.getPropertyName(), queryWithoutLimit.name(), queryBuilder.getQueryString()));
-                return executeDetailsQueriesOption2(request, schema, properties, property, relatedProperties, linkType, queryCheckCount, queryCheck, queryCheckCountLimit);
+        // b) instance based check for a small population without blank nodes
+        if (isSmallEntity(populationSize) && noBlankNodes) {
+            List<String> instances = readPropertyRelationInstances(property, linkType, false, null, request);
+            if (instances != null) {
+                Map<String, Long> instanceCounts = new LinkedHashMap<>();
+                Set<String> coveredInstances = executePropertyRelationInstanceBatches(schema, properties, otherProperties, property, instances, instanceCounts,
+                        reportedProperties, request, linkType);
+                boolean complete = coveredInstances.size() == instances.size();
+                // at least 30% covered: the counts are kept, with the covered instance count as the count base (if not complete)
+                boolean withCounts = complete || coveredInstances.size() * 10L >= instances.size() * 3L;
+                Long countBase = withCounts && !complete ? (long) coveredInstances.size() : null;
+                instanceCounts.forEach((propertyName, count) -> addPropertyRelationLink(links, propertyName, count, countBase, withCounts, linkType));
+                quality = complete ? QUALITY_OK : (withCounts ? QUALITY_INSTANCE_BASED : (coveredInstances.isEmpty() ? 0 : QUALITY_PARTIAL));
             }
         }
 
-        return 0;
+        Long largestLimit = null;
+        if (quality != QUALITY_OK) {
+            // c) LIMIT queries; d) if no LIMIT query succeeded, an instance sample
+            largestLimit = checkPropertyRelationsWithLimits(properties, otherProperties, property, links, populationSize, queryWithLimit, request, linkType);
+            if (largestLimit != null) {
+                quality = Math.max(quality, QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED);
+            } else {
+                List<String> instances = readPropertyRelationInstanceSample(property, populationSize, noBlankNodes, request, linkType);
+                if (instances != null && !instances.isEmpty()) {
+                    Map<String, Long> instanceCounts = new LinkedHashMap<>();
+                    Set<String> coveredInstances = executePropertyRelationInstanceBatches(schema, properties, otherProperties, property, instances, instanceCounts,
+                            reportedProperties, request, linkType);
+                    // the counts are used if the sample is large enough (at least 500 instances or at least 50% of the population) and at least 50% of it is covered
+                    boolean enoughInstances = instances.size() >= 500 || (populationSize != null && instances.size() * 2L >= populationSize);
+                    boolean countsUsable = enoughInstances && coveredInstances.size() * 2L >= instances.size();
+                    Long countBase = countsUsable ? (long) coveredInstances.size() : null;
+                    instanceCounts.forEach((propertyName, count) -> addPropertyRelationLink(links, propertyName, count, countBase, countsUsable, linkType));
+                    if (countsUsable) {
+                        quality = Math.max(quality, QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED);
+                    }
+                }
+            }
+        }
+        setPropertyRelationLimit(property, linkType, largestLimit);
+        relatedProperties.clear();
+        relatedProperties.addAll(links.values());
+        return quality;
     }
 
     private void updateValueClause(@Nonnull SchemaExtractorRequestDto request, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
@@ -2705,499 +2766,369 @@ public class SchemaExtractor {
         }
     }
 
-    private void updatedRelatedProperties(@Nonnull SchemaExtractorRequestDto request, @Nonnull QueryResponse queryResponse,
-                                          @Nonnull List<SchemaExtractorPropertyRelatedPropertyInfo> relatedProperties, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType,
-                                          @Nullable Long tripleCountBase) {
-        for (QueryResult queryResult : queryResponse.getResults()) {
-            String otherProperty = queryResult.getValue(SPARQL_QUERY_BINDING_NAME_PROPERTY_OTHER);
-            Long tripleCount = SchemaUtil.getLongValueFromString(queryResult.getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
-            if (StringUtils.isNotEmpty(otherProperty) && isNotExcludedResource(otherProperty, request.getExcludedNamespaces()) && tripleCount > 0) {
-                relatedProperties.add(new SchemaExtractorPropertyRelatedPropertyInfo(otherProperty, tripleCount, tripleCountBase, linkType));
-            }
-        }
-    }
-
-    private Integer executeLimitQueries(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
-                                        @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull List<SchemaExtractorPropertyRelatedPropertyInfo> relatedProperties,
-                                        @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType,
-                                        @Nonnull SchemaExtractorQueries queryWithLimit) {
-        boolean retry = true;
-        Long tripleCountLimit = null;
-        SparqlQueryBuilder queryBuilder = null;
-
-        while (isTrue(retry)) {
-
-            Long finalTripleCountLimit = tripleCountLimit;
-            Long newLimit = limitsLarge.stream()
-                    .filter(limit -> (finalTripleCountLimit == null || limit < finalTripleCountLimit) && (property.getTripleCount() == null || limit <= property.getTripleCount())).findFirst().orElse(null);
-            if (newLimit != null) {
-                tripleCountLimit = newLimit;
-                queryBuilder = new SparqlQueryBuilder(request.getQueries().get(queryWithLimit.name()), queryWithLimit)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, tripleCountLimit.toString());
-                updateValueClause(request, properties, queryBuilder);
-                QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-
-                if (isFalse(queryResponse.hasErrors())) {
-                    updatedRelatedProperties(request, queryResponse, relatedProperties, linkType, tripleCountLimit);
-                    if (tripleCountLimit >= 10000L || (property.getTripleCount() != null && tripleCountLimit >= property.getTripleCount() * 0.1)) {
-                        return 2;
-                    }
-                    return 1;
-                }
-            } else {
-                retry = false;
-            }
-        }
-        schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), queryWithLimit.name(),
-                (queryBuilder != null ? queryBuilder.getQueryString() : "No query - no applicable limit value was found")));
-        return 0;
-    }
-
-    private Integer executeLimitPlusSimpleQueries(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
-                                                  @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull List<SchemaExtractorPropertyRelatedPropertyInfo> relatedProperties,
-                                                  @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType,
-                                                  @Nonnull SchemaExtractorQueries queryWithLimit, @Nonnull SchemaExtractorQueries queryCheck) {
-
-        Integer resultQuality = executeLimitQueries(request, schema, properties, property, relatedProperties, linkType, queryWithLimit);
-
-        List<String> processedProperties = relatedProperties.stream().map(SchemaExtractorPropertyRelatedPropertyInfo::getPropertyName)
-                .collect(Collectors.toList());
-
-        // pairs answered (yes/no) by the regular limit queries, the other side of the relation or individual check queries
-        int answeredPairs = processedProperties.size();
-        // pairs for which the individual check query failed
-        int failedPairs = 0;
-
-        // find triple count base from the regular limit queries
-        Long tripleCountBase = null;
-        SchemaExtractorPropertyRelatedPropertyInfo exampleProperty = relatedProperties.stream().findFirst().orElse(null);
-        if (exampleProperty != null && exampleProperty.getTripleCountBase() != null) {
-            tripleCountBase = exampleProperty.getTripleCountBase();
-        }
-
-        for (Map.Entry<String, SchemaExtractorPropertyNodeInfo> entry : properties.entrySet()) {
-            SchemaExtractorPropertyNodeInfo property2 = entry.getValue();
-
-            // Step 0: skip data type properties for incoming relations
-            if (SchemaExtractorPropertyRelatedPropertyInfo.LinkType.incoming.equals(linkType) && isFalse(property2.getIsObjectProperty())) {
-                continue;
-            }
-
-            // Step 1: Skip properties which were already processed in regular LIMIT queries
-            if (processedProperties.contains(property2.getPropertyName())) {
-                continue;
-            }
-
-            // Step 2: Skip property2 if it was already processed and relationship with property was already identified (incoming/outgoing)
-            SchemaExtractorPropertyRelatedPropertyInfo potentialCandidate = connectionFound(property, property2, linkType);
-            if (potentialCandidate != null) {
-                if (potentialCandidate.getPropertyName() != null) {
-                    relatedProperties.add(potentialCandidate);
-                }
-                answeredPairs++;
-                continue;
-            }
-
-            // Step 3: Execute queryCheck (lightweight existence check)
-            SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(queryCheck.name()), queryCheck)
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, property2.getPropertyName(), false);
-            QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-
-            if (!queryResponse.hasErrors() && queryResponse.getResults().isEmpty()) {
-                // No data exists for this pair — skip entirely
-                answeredPairs++;
-                continue;
-            }
-
-            // Step 4: Data exists — add candidate
-            if (!queryResponse.hasErrors()) {
-                answeredPairs++;
-                SchemaExtractorPropertyRelatedPropertyInfo candidate = new SchemaExtractorPropertyRelatedPropertyInfo(property2.getPropertyName(), null, null, linkType);
-                if (tripleCountBase != null) {
-                    candidate.setTripleCount(0L);
-                    candidate.setTripleCountBase(tripleCountBase);
-                }
-                relatedProperties.add(candidate);
-            } else {
-                // queryCheck itself failed with errors
-                failedPairs++;
-                SchemaExtractorMessage checkQueryError = new SchemaExtractorMessage(WARNING, property.getPropertyName(), queryCheck.name(), queryBuilder.getQueryString());
-                schema.getMessages().add(checkQueryError);
-            }
-        }
-
-        // 5 - all potentially related properties were resolved with yes/no answer
-        if (failedPairs == 0) {
-            return 5;
-        }
-        // 3 - some (or even many) individual checks failed, but at least some pairs were resolved
-        if (answeredPairs > 0) {
-            return 3;
-        }
-        // nothing was resolved - keep the result of the regular limit queries (1, 2 or 0)
-        return resultQuality;
-    }
-
-    private Integer executeDetailsQueriesOption1(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
-                                                 @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull List<SchemaExtractorPropertyRelatedPropertyInfo> relatedProperties,
-                                                 @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType,
-                                                 @Nonnull SchemaExtractorQueries queryCheckCount, @Nonnull SchemaExtractorQueries queryCheck, @Nonnull SchemaExtractorQueries queryCheckCountLimit) {
-
-        boolean completeData = true;
-        boolean completeDataWithCheck = true;
-        Integer finalResultWithLimits = null;
-
-        for (Map.Entry<String, SchemaExtractorPropertyNodeInfo> entry : properties.entrySet()) {
-            SchemaExtractorPropertyNodeInfo property2 = entry.getValue();
-
-            // skip data type properties for incoming relations
-            if (SchemaExtractorPropertyRelatedPropertyInfo.LinkType.incoming.equals(linkType) && isFalse(property2.getIsObjectProperty())) {
-                continue;
-            }
-
-            SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(queryCheckCount.name()), queryCheckCount)
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, property2.getPropertyName(), false);
-            QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-
-            if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty() && queryResponse.getResults().get(0) != null) {
-                Long tripleCount = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
-                if (tripleCount > 0) {
-                    relatedProperties.add(new SchemaExtractorPropertyRelatedPropertyInfo(property2.getPropertyName(), tripleCount, null, linkType));
-                }
-            } else {
-                SchemaExtractorMessage queryCheckCountError = new SchemaExtractorMessage(WARNING, property.getPropertyName(), queryCheckCount.name(), queryBuilder.getQueryString());
-
-                SchemaExtractorPropertyRelatedPropertyInfo potentialCandidate = connectionFound(property, property2, linkType);
-                if (potentialCandidate == null) {
-                    queryBuilder = new SparqlQueryBuilder(request.getQueries().get(queryCheck.name()), queryCheck)
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, property2.getPropertyName(), false);
-                    queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-
-                    if (!queryResponse.hasErrors() && queryResponse.getResults().isEmpty()) {
-                        continue;
-                    }
-                } else if (potentialCandidate.getPropertyName() == null) {
-                    // No data exists for this pair — skip entirely
-                    continue;
-                }
-
-                schema.getMessages().add(queryCheckCountError);
-                completeData = false;
-
-                SchemaExtractorPropertyRelatedPropertyInfo candidate = new SchemaExtractorPropertyRelatedPropertyInfo(property2.getPropertyName(), null, null, linkType);
-
-                if (!queryResponse.hasErrors() || potentialCandidate != null) {
-                    executeDetailsQueryBlockA(request, schema, property, candidate, linkType, queryCheckCountLimit);
-                    relatedProperties.add(candidate);
-                } else {
-                    completeDataWithCheck = false;
-                    Integer resultWithLimits = executeDetailsQueryBlockB(request, schema, property, candidate, linkType, queryCheckCountLimit);
-                    if (candidate.getTripleCount() != null && candidate.getTripleCount() > 0) {
-                        relatedProperties.add(candidate);
-                    }
-                    if (finalResultWithLimits == null || resultWithLimits < finalResultWithLimits) {
-                        finalResultWithLimits = resultWithLimits;
-                    }
-                }
-            }
-        }
-        if (completeData) return 5;
-        if (completeDataWithCheck) return 3;
-        return finalResultWithLimits;
-    }
-
-    private Integer executeDetailsQueriesOption2(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
-                                                 @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull List<SchemaExtractorPropertyRelatedPropertyInfo> relatedProperties,
-                                                 @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType,
-                                                 @Nonnull SchemaExtractorQueries queryCheckCount, @Nonnull SchemaExtractorQueries queryCheck, @Nonnull SchemaExtractorQueries queryCheckCountLimit) {
-
-        boolean completeData = true;
-        boolean completeDataWithCheck = true;
-        Integer finalResultWithLimits = null;
-
-        for (Map.Entry<String, SchemaExtractorPropertyNodeInfo> entry : properties.entrySet()) {
-            SchemaExtractorPropertyNodeInfo property2 = entry.getValue();
-
-            // skip data type properties for incoming relations
-            if (SchemaExtractorPropertyRelatedPropertyInfo.LinkType.incoming.equals(linkType) && isFalse(property2.getIsObjectProperty())) {
-                continue;
-            }
-
-            SchemaExtractorPropertyRelatedPropertyInfo potentialCandidate = connectionFound(property, property2, linkType);
-            QueryResponse queryResponse = null;
-            SparqlQueryBuilder queryBuilder = null;
-
-            if (potentialCandidate == null) {
-                // Step 1: Execute queryCheck first (lightweight existence check)
-                queryBuilder = new SparqlQueryBuilder(request.getQueries().get(queryCheck.name()), queryCheck)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, property2.getPropertyName(), false);
-                queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-
-                if (!queryResponse.hasErrors() && queryResponse.getResults().isEmpty()) {
-                    // No data exists for this pair — skip entirely
-                    continue;
-                }
-            } else if (potentialCandidate.getPropertyName() == null) {
-                // No data exists for this pair — skip entirely
-                continue;
-            }
-
-            if ((queryResponse != null && !queryResponse.hasErrors()) || potentialCandidate != null) {
-                // Step 2: Data exists — proceed with queryCheckCount to get the exact count
-                SparqlQueryBuilder countQueryBuilder = new SparqlQueryBuilder(request.getQueries().get(queryCheckCount.name()), queryCheckCount)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, property2.getPropertyName(), false);
-                QueryResponse countQueryResponse = sparqlEndpointProcessor.read(request, countQueryBuilder);
-
-                if (!countQueryResponse.hasErrors() && !countQueryResponse.getResults().isEmpty() && countQueryResponse.getResults().get(0) != null) {
-                    Long tripleCount = SchemaUtil.getLongValueFromString(countQueryResponse.getResults().get(0).getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
-                    if (tripleCount > 0) {
-                        relatedProperties.add(new SchemaExtractorPropertyRelatedPropertyInfo(property2.getPropertyName(), tripleCount, null, linkType));
-                    }
-                } else {
-                    // queryCheckCount failed but queryCheck confirmed data exists — fall back to limit query (block A)
-                    SchemaExtractorMessage queryCheckCountError = new SchemaExtractorMessage(WARNING, property.getPropertyName(), queryCheckCount.name(), countQueryBuilder.getQueryString());
-                    schema.getMessages().add(queryCheckCountError);
-                    completeData = false;
-
-                    SchemaExtractorPropertyRelatedPropertyInfo candidate = new SchemaExtractorPropertyRelatedPropertyInfo(property2.getPropertyName(), null, null, linkType);
-                    executeDetailsQueryBlockA(request, schema, property, candidate, linkType, queryCheckCountLimit);
-                    relatedProperties.add(candidate);
-                }
-            } else {
-                // queryCheck itself failed with errors — fall back to verify if properties are not related (block B)
-                SchemaExtractorMessage checkQueryError = new SchemaExtractorMessage(WARNING, property.getPropertyName(), queryCheck.name(), queryBuilder.getQueryString());
-                schema.getMessages().add(checkQueryError);
-                completeData = false;
-                completeDataWithCheck = false;
-
-                SchemaExtractorPropertyRelatedPropertyInfo candidate = new SchemaExtractorPropertyRelatedPropertyInfo(property2.getPropertyName(), null, null, linkType);
-                Integer resultWithLimits = executeDetailsQueryBlockB(request, schema, property, candidate, linkType, queryCheckCountLimit);
-                if (candidate.getTripleCount() != null && candidate.getTripleCount() > 0) {
-                    relatedProperties.add(candidate);
-                }
-                if (finalResultWithLimits == null || resultWithLimits < finalResultWithLimits) {
-                    finalResultWithLimits = resultWithLimits;
-                }
-            }
-        }
-        if (completeData) return 5;
-        if (completeDataWithCheck) return 3;
-        return finalResultWithLimits;
-    }
-
-    // Return candidate object if the connection was found
-    // Return candidate object with empty property name if the connection was not found and confirmed
-    // Return null when connection was not identified yet
-    private SchemaExtractorPropertyRelatedPropertyInfo connectionFound(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyNodeInfo property2,
-                                                                       @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
-
-        if (SchemaExtractorPropertyRelatedPropertyInfo.LinkType.follower.equals(linkType)) {
-            return null;
-        }
-
-        // self relation is never resolved from "the other side" (the other side is the list being built now) - it must be queried
-        if (property2.getPropertyName().equals(property.getPropertyName())) {
-            return null;
-        }
-
-        List<SchemaExtractorPropertyRelatedPropertyInfo> property2Relations = new ArrayList<>();
-        Integer property2RelationQuality = null;
-        if (SchemaExtractorPropertyRelatedPropertyInfo.LinkType.incoming.equals(linkType)) {
-            property2Relations = property2.getIncomingProperties();
-            property2RelationQuality = property2.getHasIncomingPropertiesOK();
-        } else if (SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing.equals(linkType)) {
-            property2Relations = property2.getOutgoingProperties();
-            property2RelationQuality = property2.getHasOutgoingPropertiesOK();
-        }
-        boolean connectionFound = false;
-        for (SchemaExtractorPropertyRelatedPropertyInfo p : property2Relations) {
-            if (p.getPropertyName().equals(property.getPropertyName())) {
-                connectionFound = true;
+    // Increasing LIMIT queries on the reference population, until the first failure and not above the population size. Every found pair is kept;
+    // a new pair gets the count and count base of the last successful query that found it. Returns the largest successful limit.
+    @Nullable
+    private Long checkPropertyRelationsWithLimits(@Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties, @Nonnull Set<String> otherProperties,
+                                                  @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull Map<String, SchemaExtractorPropertyRelatedPropertyInfo> links,
+                                                  @Nullable Long populationSize, @Nonnull SchemaExtractorQueries queryWithLimit, @Nonnull SchemaExtractorRequestDto request,
+                                                  @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        Long largestLimit = null;
+        Map<String, TripleCount> limitCounts = new LinkedHashMap<>();
+        for (Long limit : classPropertyLimits) {
+            if (populationSize != null && limit > populationSize) {
                 break;
             }
+            SparqlQueryBuilder queryBuilder = buildPropertyRelationQuery(queryWithLimit, property, linkType, request)
+                    .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
+            updateValueClause(request, properties, queryBuilder);
+            Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY_OTHER, otherProperties, true);
+            if (counts == null) {
+                break;
+            }
+            counts.forEach((propertyName, count) -> limitCounts.put(propertyName, new TripleCount(count, limit)));
+            largestLimit = limit;
         }
-        if (connectionFound) {
-            SchemaExtractorPropertyRelatedPropertyInfo candidate = new SchemaExtractorPropertyRelatedPropertyInfo(
-                    property2.getPropertyName(), null, null, linkType);
-            return candidate;
-        }
-        if (property2RelationQuality != null && property2RelationQuality.equals(5)) {
-            return new SchemaExtractorPropertyRelatedPropertyInfo(null, null, null, null);
-        }
-        return null;
+        limitCounts.forEach((propertyName, count) -> addPropertyRelationLink(links, propertyName, count.getTripleCount(), count.getTripleCountBase(), true, linkType));
+        return largestLimit;
     }
 
-    private boolean executeDetailsQueryBlockA(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property,
-                                              @Nonnull SchemaExtractorPropertyRelatedPropertyInfo candidate, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType,
-                                              @Nonnull SchemaExtractorQueries queryCheckCountLimit) {
+    /**
+     * Resolves the pairs (P, Q) not found by the discovery and sets the quality marks of the relation type.
+     * Common subjects / objects: a pair is resolved once for both properties - by a link of either property, a complete relation set of either property,
+     * or an individual existence check; the self pair (P, P) is established by a known non-empty population. Followers: P -> Q and Q -> P are separate pairs.
+     * limits leaves the unresolved pairs unresolved; limitsPlusSimple checks their existence; limitsPlus also counts the newly found pairs.
+     * Quality: 7 - no unresolved pairs; 4 / 3 - a LIMIT or sample based (or better) discovery with some outside pairs resolved / not resolved by
+     * the individual checks; otherwise 2/1/0 by the share of the unresolved pairs; a better discovery quality is kept.
+     */
+    protected void checkPropertyRelationPairs(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
+                                              @Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        boolean symmetric = linkType != SchemaExtractorPropertyRelatedPropertyInfo.LinkType.follower;
+        SchemaExtractorRequestDto.PropertyRelationsCheckMode mode = request.getPropertyPropertyLinkCheckBackupMode();
+        // reference property -> related property -> link
+        Map<String, Map<String, SchemaExtractorPropertyRelatedPropertyInfo>> links = new HashMap<>();
+        properties.forEach((propertyName, property) -> {
+            Map<String, SchemaExtractorPropertyRelatedPropertyInfo> propertyLinks = new LinkedHashMap<>();
+            getPropertyRelationLinks(property, linkType).forEach(link -> propertyLinks.put(link.getPropertyName(), link));
+            links.put(propertyName, propertyLinks);
+        });
+        Map<String, Integer> unresolvedPairs = new HashMap<>();
+        // the incomplete properties with at least one pair resolved by the other property or by an individual check
+        Set<String> outsideResolved = new HashSet<>();
 
-        boolean retry = true;
-        Long tripleCountLimit = null;
-        SparqlQueryBuilder queryBuilder = null;
-        List<Long> sampleLimitsReversed = Lists.reverse(limitsLarge);
-
-        while (isTrue(retry)) {
-
-            Long finalTripleCountLimit = tripleCountLimit;
-            Long newLimit = sampleLimitsReversed.stream()
-                    .filter(limit -> (finalTripleCountLimit == null || limit > finalTripleCountLimit) && (property.getTripleCount() == null || limit <= property.getTripleCount())).findFirst().orElse(null);
-            if (newLimit != null) {
-                tripleCountLimit = newLimit;
-                queryBuilder = new SparqlQueryBuilder(request.getQueries().get(queryCheckCountLimit.name()), queryCheckCountLimit)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, candidate.getPropertyName(), false)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, tripleCountLimit.toString());
-                QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-
-                if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty() && queryResponse.getResults().get(0) != null) {
-                    Long tripleCount = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
-                    candidate.setTripleCount(tripleCount);
-                    candidate.setTripleCountBase(tripleCountLimit);
-                } else {
-                    retry = false;
+        if (symmetric) {
+            for (SchemaExtractorPropertyNodeInfo property : properties.values()) {
+                Map<String, SchemaExtractorPropertyRelatedPropertyInfo> propertyLinks = links.get(property.getPropertyName());
+                if (getPropertyRelationQuality(property, linkType) != QUALITY_OK && isPropertyRelationPopulationNonEmpty(property, linkType)
+                        && !propertyLinks.containsKey(property.getPropertyName())) {
+                    addPropertyRelationLink(propertyLinks, property.getPropertyName(), null, null, false, linkType);
+                    outsideResolved.add(property.getPropertyName());
                 }
-            } else {
-                retry = false;
+                // a link of P to Q is also a link of Q to P
+                for (String otherProperty : new ArrayList<>(propertyLinks.keySet())) {
+                    Map<String, SchemaExtractorPropertyRelatedPropertyInfo> otherLinks = links.get(otherProperty);
+                    if (otherLinks != null && !otherLinks.containsKey(property.getPropertyName())) {
+                        addPropertyRelationLink(otherLinks, property.getPropertyName(), null, null, false, linkType);
+                        outsideResolved.add(otherProperty);
+                    }
+                }
             }
         }
-        if (candidate.getTripleCount() != null) {
-            if (candidate.getTripleCount() == 0) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, "Property " + candidate.getLinkType().name() + " statistics not available",
-                        property.getPropertyName(), candidate.getPropertyName(), queryCheckCountLimit.name(),
-                        (queryBuilder != null ? queryBuilder.getQueryString() : "No query - no applicable limit value was found")));
-                return false;
-            } else {
-                return true;
-            }
-        } else {
-            retry = true;
-            while (isTrue(retry)) {
-                Long finalTripleCountLimit = tripleCountLimit;
-                Long newLimit = sampleLimitsSmall.stream()
-                        .filter(limit -> (finalTripleCountLimit == null || limit < finalTripleCountLimit) && (property.getTripleCount() == null || limit <= property.getTripleCount())).findFirst().orElse(null);
-                if (newLimit != null) {
-                    tripleCountLimit = newLimit;
-                    queryBuilder = new SparqlQueryBuilder(request.getQueries().get(queryCheckCountLimit.name()), queryCheckCountLimit)
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, candidate.getPropertyName(), false)
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, tripleCountLimit.toString());
-                    QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
 
-                    if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty() && queryResponse.getResults().get(0) != null) {
-                        Long tripleCount = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
-                        candidate.setTripleCount(tripleCount);
-                        candidate.setTripleCountBase(tripleCountLimit);
-                        retry = false;
+        if (mode == SchemaExtractorRequestDto.PropertyRelationsCheckMode.limits) {
+            // no individual checks: the unresolved pairs are the pairs with the incomplete properties (followers: with all properties) without a link
+            long incompleteProperties = properties.values().stream().filter(property -> getPropertyRelationQuality(property, linkType) != QUALITY_OK).count();
+            properties.forEach((propertyName, property) -> {
+                if (getPropertyRelationQuality(property, linkType) != QUALITY_OK) {
+                    long knownPairs = links.get(propertyName).keySet().stream()
+                            .filter(otherProperty -> !symmetric || getPropertyRelationQuality(properties.get(otherProperty), linkType) != QUALITY_OK).count();
+                    unresolvedPairs.put(propertyName, (int) ((symmetric ? incompleteProperties : properties.size()) - knownPairs));
+                }
+            });
+        } else {
+            List<SchemaExtractorPropertyNodeInfo> orderedProperties = new ArrayList<>(properties.values());
+            SchemaExtractorQueries checkQuery = getPropertyRelationCheckQuery(linkType);
+            for (int i = 0; i < orderedProperties.size(); i++) {
+                SchemaExtractorPropertyNodeInfo property = orderedProperties.get(i);
+                boolean propertyComplete = getPropertyRelationQuality(property, linkType) == QUALITY_OK;
+                if (!symmetric && propertyComplete) {
+                    continue;
+                }
+                for (int j = symmetric ? i : 0; j < orderedProperties.size(); j++) {
+                    SchemaExtractorPropertyNodeInfo otherProperty = orderedProperties.get(j);
+                    if (links.get(property.getPropertyName()).containsKey(otherProperty.getPropertyName())) {
+                        continue;
                     }
-                } else {
-                    retry = false;
+                    boolean otherComplete = symmetric && getPropertyRelationQuality(otherProperty, linkType) == QUALITY_OK;
+                    if (propertyComplete || otherComplete) {
+                        // the pair is answered by the complete relation set of P or Q
+                        if (!propertyComplete) {
+                            outsideResolved.add(property.getPropertyName());
+                        }
+                        if (symmetric && !otherComplete) {
+                            outsideResolved.add(otherProperty.getPropertyName());
+                        }
+                        continue;
+                    }
+                    SparqlQueryBuilder queryBuilder = buildPropertyRelationQuery(checkQuery, property, linkType, request)
+                            .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, otherProperty.getPropertyName(), false);
+                    QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+                    if (queryResponse.hasErrors()) {
+                        unresolvedPairs.merge(property.getPropertyName(), 1, Integer::sum);
+                        if (symmetric && property != otherProperty) {
+                            unresolvedPairs.merge(otherProperty.getPropertyName(), 1, Integer::sum);
+                        }
+                        addClassPropertyMessage(schema, WARNING, SchemaExtractorMessage.FunctionalityType.STRUCT, property.getPropertyName(), otherProperty.getPropertyName(), queryBuilder);
+                        continue;
+                    }
+                    outsideResolved.add(property.getPropertyName());
+                    if (symmetric) {
+                        outsideResolved.add(otherProperty.getPropertyName());
+                    }
+                    if (queryResponse.getResults().isEmpty()) {
+                        continue;
+                    }
+                    SchemaExtractorPropertyRelatedPropertyInfo link = addPropertyRelationLink(links.get(property.getPropertyName()), otherProperty.getPropertyName(), null, null, false, linkType);
+                    SchemaExtractorPropertyRelatedPropertyInfo reverseLink = symmetric
+                            ? addPropertyRelationLink(links.get(otherProperty.getPropertyName()), property.getPropertyName(), null, null, false, linkType) : null;
+                    if (mode == SchemaExtractorRequestDto.PropertyRelationsCheckMode.limitsPlus) {
+                        determinePropertyRelationPairCounts(schema, property, otherProperty, link, property != otherProperty ? reverseLink : null, request, linkType);
+                    }
                 }
             }
-            if (candidate.getTripleCount() == null || candidate.getTripleCount() == 0) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, "Property " + candidate.getLinkType().name() + " statistics not available",
-                        property.getPropertyName(), candidate.getPropertyName(), queryCheckCountLimit.name(),
-                        (queryBuilder != null ? queryBuilder.getQueryString() : "No query - no applicable limit value was found")));
-                return false;
+        }
+
+        properties.forEach((propertyName, property) -> {
+            int discoveryQuality = getPropertyRelationQuality(property, linkType);
+            int unresolved = unresolvedPairs.getOrDefault(propertyName, 0);
+            int quality;
+            if (unresolved == 0) {
+                quality = QUALITY_OK;
+            } else if (discoveryQuality >= QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED) {
+                quality = outsideResolved.contains(propertyName) && mode != SchemaExtractorRequestDto.PropertyRelationsCheckMode.limits
+                        ? QUALITY_LIMIT_BASED : QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED;
             } else {
-                return true;
+                quality = classPropertyFailureQuality(unresolved, properties.size());
+            }
+            setPropertyRelationQuality(property, linkType, Math.max(discoveryQuality, quality));
+            List<SchemaExtractorPropertyRelatedPropertyInfo> relatedProperties = getPropertyRelationLinks(property, linkType);
+            relatedProperties.clear();
+            relatedProperties.addAll(links.get(propertyName).values());
+        });
+    }
+
+    // limitsPlus: the counts of a newly found pair P -> Q and, for common subjects / objects, Q -> P (both are queried before the messages are chosen).
+    // A failed count leaves the pair without the count: NOTE(COUNT) if the other direction is counted, otherwise MESSAGE(COUNT).
+    private void determinePropertyRelationPairCounts(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyNodeInfo otherProperty,
+                                                     @Nonnull SchemaExtractorPropertyRelatedPropertyInfo link, @Nullable SchemaExtractorPropertyRelatedPropertyInfo reverseLink,
+                                                     @Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        SchemaExtractorQueries countQuery = getPropertyRelationCountQuery(request, linkType);
+        SparqlQueryBuilder queryBuilder = buildPropertyRelationQuery(countQuery, property, linkType, request)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, otherProperty.getPropertyName(), false);
+        Long count = readPropertyRelationPairCount(queryBuilder, request);
+        SparqlQueryBuilder reverseQueryBuilder = null;
+        Long reverseCount = null;
+        if (reverseLink != null) {
+            reverseQueryBuilder = buildPropertyRelationQuery(countQuery, otherProperty, linkType, request)
+                    .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, property.getPropertyName(), false);
+            reverseCount = readPropertyRelationPairCount(reverseQueryBuilder, request);
+        }
+        if (count != null) {
+            link.setTripleCount(count);
+            link.setTripleCountBase(null);
+        } else {
+            addClassPropertyMessage(schema, reverseCount == null ? MESSAGE : NOTE, SchemaExtractorMessage.FunctionalityType.COUNT,
+                    property.getPropertyName(), otherProperty.getPropertyName(), queryBuilder);
+        }
+        if (reverseLink != null) {
+            if (reverseCount != null) {
+                reverseLink.setTripleCount(reverseCount);
+                reverseLink.setTripleCountBase(null);
+            } else {
+                addClassPropertyMessage(schema, count == null ? MESSAGE : NOTE, SchemaExtractorMessage.FunctionalityType.COUNT,
+                        otherProperty.getPropertyName(), property.getPropertyName(), reverseQueryBuilder);
             }
         }
     }
 
-    private Integer executeDetailsQueryBlockB(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property,
-                                              @Nonnull SchemaExtractorPropertyRelatedPropertyInfo candidate, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType,
-                                              @Nonnull SchemaExtractorQueries queryCheckCountLimit) {
-
-        boolean retry = true;
-        Long tripleCountLimit = null;
-        SparqlQueryBuilder queryBuilder = null;
-        List<Long> sampleLimitsReversed = Lists.reverse(limitsLarge);
-
-        while (isTrue(retry)) {
-
-            Long finalTripleCountLimit = tripleCountLimit;
-            Long newLimit = sampleLimitsReversed.stream()
-                    .filter(limit -> (finalTripleCountLimit == null || limit > finalTripleCountLimit) && (property.getTripleCount() == null || limit <= property.getTripleCount())).findFirst().orElse(null);
-            if (newLimit != null) {
-                tripleCountLimit = newLimit;
-                queryBuilder = new SparqlQueryBuilder(request.getQueries().get(queryCheckCountLimit.name()), queryCheckCountLimit)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, candidate.getPropertyName(), false)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, tripleCountLimit.toString());
-                QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-
-                if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty() && queryResponse.getResults().get(0) != null) {
-                    Long tripleCount = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
-                    candidate.setTripleCount(tripleCount);
-                    candidate.setTripleCountBase(tripleCountLimit);
-                } else {
-                    retry = false;
-                }
-            } else {
-                retry = false;
-            }
+    @Nullable
+    private Long readPropertyRelationPairCount(@Nonnull SparqlQueryBuilder queryBuilder, @Nonnull SchemaExtractorRequestDto request) {
+        QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+        if (queryResponse.hasErrors() || queryResponse.getResults().size() != 1) {
+            return null;
         }
-        if (candidate.getTripleCount() != null) {
-            if (candidate.getTripleCount() == 0) {
-                schema.getMessages().add(new SchemaExtractorMessage(INFO, "Property " + candidate.getLinkType().name() + " non-existence confirmed",
-                        property.getPropertyName(), candidate.getPropertyName(), queryCheckCountLimit.name(),
-                        (queryBuilder != null ? queryBuilder.getQueryString() : "No query - no applicable limit value was found")));
-            } else {
-                schema.getMessages().add(new SchemaExtractorMessage(INFO, "Property " + candidate.getLinkType().name() + " information recovered",
-                        property.getPropertyName(), candidate.getPropertyName(), queryCheckCountLimit.name(),
-                        (queryBuilder != null ? queryBuilder.getQueryString() : "No query - no applicable limit value was found")));
-            }
+        return parseCount(queryResponse.getResults().get(0).getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
+    }
+
+    // Instance batches of the reference population; the outgoing properties of the subjects (outgoing) or objects (followers) of P, or the incoming
+    // properties of the objects of P (incoming). The failed single instance query is reported with the relation type.
+    @Nonnull
+    private Set<String> executePropertyRelationInstanceBatches(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
+                                                               @Nonnull Set<String> otherProperties, @Nonnull SchemaExtractorPropertyNodeInfo property,
+                                                               @Nonnull List<String> instances, @Nonnull Map<String, Long> instanceCounts,
+                                                               @Nonnull Set<String> reportedProperties, @Nonnull SchemaExtractorRequestDto request,
+                                                               @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        SchemaExtractorQueries query = selectInstancePropertiesQuery(request,
+                linkType == SchemaExtractorPropertyRelatedPropertyInfo.LinkType.incoming ? LinkedClassType.TARGET : LinkedClassType.SOURCE);
+        SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_VALUES, request.getIncludedProperties().isEmpty()
+                        ? StringUtils.EMPTY : buildValuesClause(properties.keySet(), SPARQL_QUERY_BINDING_NAME_PROPERTY));
+        int firstNewMessage = schema.getMessages().size();
+        Set<String> coveredInstances = executeInstanceBatches(schema, queryBuilder, instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, otherProperties, instanceCounts,
+                property.getPropertyName(), reportedProperties, request);
+        for (int i = firstNewMessage; i < schema.getMessages().size(); i++) {
+            schema.getMessages().get(i).setMessage("Property relation instance check: " + linkType);
+        }
+        return coveredInstances;
+    }
+
+    // The instances of the reference population: the subjects (outgoing) or the objects (incoming, followers) of P; the literal objects are excluded
+    // (by the query, unless P has no literal objects, and when reading); iriOnly also excludes the blank nodes in the query
+    @Nullable
+    private List<String> readPropertyRelationInstances(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType,
+                                                       boolean iriOnly, @Nullable Long limit, @Nonnull SchemaExtractorRequestDto request) {
+        SchemaExtractorQueries query = linkType == SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing
+                ? FIND_PROPERTY_SUBJECTS_INSTANCES_FOR_RELATIONS : FIND_PROPERTY_OBJECTS_INSTANCES_FOR_RELATIONS;
+        SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_OBJECT_FILTER, iriOnly ? StringUtils.EMPTY : getPropertyRelationObjectFilter(property, linkType))
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_INSTANCE_FILTER, iriOnly ? "FILTER(isIRI(?x))" : StringUtils.EMPTY)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT_CLAUSE, limit == null ? StringUtils.EMPTY : "LIMIT " + limit);
+        return readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
+    }
+
+    // Up to 1000 non-blank instances of the reference population (as readClassInstanceSample): a small population without blank nodes is read whole;
+    // if blank nodes are possible, FILTER(isIRI) with LIMIT 1000 is tried first and, if it fails, the instances are read without the filter
+    // (LIMIT 2000, no LIMIT for a population below 2000) and the blank nodes are skipped
+    @Nullable
+    private List<String> readPropertyRelationInstanceSample(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable Long populationSize, boolean noBlankNodes,
+                                                            @Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        List<String> instances;
+        if (noBlankNodes) {
+            instances = readPropertyRelationInstances(property, linkType, false, isSmallEntity(populationSize) ? null : (long) SMALL_ENTITY_SIZE, request);
         } else {
-            retry = true;
-            while (isTrue(retry)) {
-                Long finalTripleCountLimit = tripleCountLimit;
-                Long newLimit = sampleLimitsSmall.stream()
-                        .filter(limit -> (finalTripleCountLimit == null || limit < finalTripleCountLimit) && (property.getTripleCount() == null || limit <= property.getTripleCount())).findFirst().orElse(null);
-                if (newLimit != null) {
-                    tripleCountLimit = newLimit;
-                    queryBuilder = new SparqlQueryBuilder(request.getQueries().get(queryCheckCountLimit.name()), queryCheckCountLimit)
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY2_FULL, candidate.getPropertyName(), false)
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, tripleCountLimit.toString());
-                    QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-
-                    if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty() && queryResponse.getResults().get(0) != null) {
-                        Long tripleCount = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
-                        candidate.setTripleCount(tripleCount);
-                        candidate.setTripleCountBase(tripleCountLimit);
-                        retry = false;
-                    }
-                } else {
-                    retry = false;
-                }
-            }
-
-            if (candidate.getTripleCount() != null) {
-                if (candidate.getTripleCount() == 0) {
-                    schema.getMessages().add(new SchemaExtractorMessage(INFO, "Property " + candidate.getLinkType().name() + " non-existence confirmed",
-                            property.getPropertyName(), candidate.getPropertyName(), queryCheckCountLimit.name(),
-                            (queryBuilder != null ? queryBuilder.getQueryString() : "No query - no applicable limit value was found")));
-                } else {
-                    schema.getMessages().add(new SchemaExtractorMessage(INFO, "Property " + candidate.getLinkType().name() + " information recovered",
-                            property.getPropertyName(), candidate.getPropertyName(), queryCheckCountLimit.name(),
-                            (queryBuilder != null ? queryBuilder.getQueryString() : "No query - no applicable limit value was found")));
-                }
+            instances = readPropertyRelationInstances(property, linkType, true, (long) SMALL_ENTITY_SIZE, request);
+            if (instances == null) {
+                instances = readPropertyRelationInstances(property, linkType, false, (populationSize != null && populationSize < 2000) ? null : 2000L, request);
             }
         }
+        return instances != null && instances.size() > SMALL_ENTITY_SIZE ? new ArrayList<>(instances.subList(0, SMALL_ENTITY_SIZE)) : instances;
+    }
 
-        if (candidate.getTripleCount() == null) {
-            return 0;
+    // The size of the reference population: the distinct subjects (outgoing), or the smallest known upper bound of the non-literal objects
+    // (incoming, followers; distinctObjectsCount also counts the literals); null if unknown
+    @Nullable
+    private Long getPropertyRelationPopulationSize(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        if (linkType == SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing) {
+            return isKnownCount(property.getDistinctSubjectsCount()) ? property.getDistinctSubjectsCount()
+                    : (isKnownCount(property.getTripleCount()) ? property.getTripleCount() : null);
         }
-        if (candidate.getTripleCountBase() >= 10000L || (property.getTripleCount() != null && candidate.getTripleCountBase() >= property.getTripleCount() * 0.1)) {
-            return 2;
+        Long size = null;
+        for (Long bound : Arrays.asList(property.getDistinctObjectsCount(), property.getObjectTripleCount(), property.getTripleCount())) {
+            if (isKnownCount(bound) && (size == null || bound < size)) {
+                size = bound;
+            }
         }
-        return 1;
+        return size;
+    }
+
+    private static boolean isKnownCount(@Nullable Long count) {
+        return count != null && count >= 0;
+    }
+
+    // The reference population is known to be non-empty, i.e. P has common subjects (objects) with itself
+    private boolean isPropertyRelationPopulationNonEmpty(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        Long count = linkType == SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing ? property.getTripleCount() : property.getObjectTripleCount();
+        if (count != null && count > 0) {
+            return true;
+        }
+        if (linkType == SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing) {
+            count = property.getDistinctSubjectsCount();
+        } else if (Long.valueOf(0L).equals(property.getDataTripleCount())) {
+            count = getPropertyRelationPopulationSize(property, linkType);
+        }
+        return count != null && count > 0;
+    }
+
+    // The literal objects are excluded from the objects of P, unless P is known to have no literal objects
+    @Nonnull
+    private String getPropertyRelationObjectFilter(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        return linkType == SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing || Long.valueOf(0L).equals(property.getDataTripleCount())
+                ? StringUtils.EMPTY : "FILTER(!isLiteral(?x))";
+    }
+
+    @Nonnull
+    private SparqlQueryBuilder buildPropertyRelationQuery(@Nonnull SchemaExtractorQueries query, @Nonnull SchemaExtractorPropertyNodeInfo property,
+                                                          @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType, @Nonnull SchemaExtractorRequestDto request) {
+        return new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_OBJECT_FILTER, getPropertyRelationObjectFilter(property, linkType));
+    }
+
+    // Adds the link if it is not there; the count and the count base are set only if withCounts is set and the link has no count yet
+    @Nonnull
+    private SchemaExtractorPropertyRelatedPropertyInfo addPropertyRelationLink(@Nonnull Map<String, SchemaExtractorPropertyRelatedPropertyInfo> links, @Nonnull String propertyName,
+                                                                               @Nullable Long count, @Nullable Long countBase, boolean withCounts,
+                                                                               @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        SchemaExtractorPropertyRelatedPropertyInfo link = links.computeIfAbsent(propertyName, name -> new SchemaExtractorPropertyRelatedPropertyInfo(name, null, null, linkType));
+        if (withCounts && link.getTripleCount() == null) {
+            link.setTripleCount(count);
+            link.setTripleCountBase(countBase);
+        }
+        return link;
+    }
+
+    @Nonnull
+    private List<SchemaExtractorPropertyRelatedPropertyInfo> getPropertyRelationLinks(@Nonnull SchemaExtractorPropertyNodeInfo property,
+                                                                                    @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        return switch (linkType) {
+            case outgoing -> property.getOutgoingProperties();
+            case incoming -> property.getIncomingProperties();
+            case follower -> property.getFollowers();
+        };
+    }
+
+    private int getPropertyRelationQuality(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        Integer quality = switch (linkType) {
+            case outgoing -> property.getHasOutgoingPropertiesOK();
+            case incoming -> property.getHasIncomingPropertiesOK();
+            case follower -> property.getHasFollowersOK();
+        };
+        return quality == null ? 0 : quality;
+    }
+
+    private void setPropertyRelationQuality(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType, int quality) {
+        switch (linkType) {
+            case outgoing -> property.setHasOutgoingPropertiesOK(quality);
+            case incoming -> property.setHasIncomingPropertiesOK(quality);
+            case follower -> property.setHasFollowersOK(quality);
+        }
+    }
+
+    private void setPropertyRelationLimit(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType, @Nullable Long limit) {
+        switch (linkType) {
+            case outgoing -> property.setOutgoingLimit(limit);
+            case incoming -> property.setIncomingLimit(limit);
+            case follower -> property.setFollowersLimit(limit);
+        }
+    }
+
+    @Nonnull
+    private SchemaExtractorQueries getPropertyRelationCheckQuery(@Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        return switch (linkType) {
+            case outgoing -> CHECK_PROPERTY_OUTGOING_PROPERTY;
+            case incoming -> CHECK_PROPERTY_INCOMING_PROPERTY;
+            case follower -> CHECK_PROPERTY_FOLLOWER;
+        };
+    }
+
+    @Nonnull
+    private SchemaExtractorQueries getPropertyRelationCountQuery(@Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        return switch (linkType) {
+            case outgoing -> selectQuery(request.getExactCountCalculations(), CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES, CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES_DISTINCT);
+            case incoming -> selectQuery(request.getExactCountCalculations(), CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES, CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_DISTINCT);
+            case follower -> selectQuery(request.getExactCountCalculations(), CHECK_PROPERTY_FOLLOWER_TRIPLES, CHECK_PROPERTY_FOLLOWER_TRIPLES_DISTINCT);
+        };
     }
 
     protected void determinePropertySourceMinCardinality(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property,
@@ -3951,6 +3882,9 @@ public class SchemaExtractor {
             property.setHasFollowersOK(propertyData.getHasFollowersOK());
             property.setHasOutgoingPropertiesOK(propertyData.getHasOutgoingPropertiesOK());
             property.setHasIncomingPropertiesOK(propertyData.getHasIncomingPropertiesOK());
+            property.setOutgoingLimit(propertyData.getOutgoingLimit());
+            property.setIncomingLimit(propertyData.getIncomingLimit());
+            property.setFollowersLimit(propertyData.getFollowersLimit());
             property.getDataTypes().addAll(convertInternalDataTypesToApiDto(propertyData.getDataTypes()));
             property.getSourceClasses().addAll(convertInternalDtoToApiDto(propertyData.getSourceClasses()));
             property.getTargetClasses().addAll(convertInternalDtoToApiDto(propertyData.getTargetClasses()));

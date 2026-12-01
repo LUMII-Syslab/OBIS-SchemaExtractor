@@ -48,7 +48,7 @@ public class SchemaExtractorRequestDto {
 
     public enum BlankNodeMode {no, targetsOnly, full}
 
-    public enum PropertyRelationsCheckMode {none, limits, limitsPlus, limitsPlusSimple, detailsBase, details}
+    public enum PropertyRelationsCheckMode {limits, limitsPlusSimple, limitsPlus}
 
     public enum NoClassesLoggingOptions {yes, no, sourcesOnly}
 
@@ -235,6 +235,14 @@ public class SchemaExtractorRequestDto {
             return Boolean.TRUE;
         }
         return calculateSourceAndTargetPairs;
+    }
+
+    @Nonnull
+    public PropertyRelationsCheckMode getPropertyPropertyLinkCheckBackupMode() {
+        if (propertyPropertyLinkCheckBackupMode == null) {
+            return PropertyRelationsCheckMode.limitsPlus;
+        }
+        return propertyPropertyLinkCheckBackupMode;
     }
 
     @Nonnull

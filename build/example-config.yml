@@ -87,17 +87,15 @@ validatePropertiesList: true
 # Allowed values: [true, false]
 calculatePropertyPropertyRelations: true
 
-# Description: Set backup validation queries to calculate property-property relations in the case of a failing
-# property co-occurrence query for a given base property. details, limitsPlus and limitsPlusSimple guarantee trying
-# a single-line pattern of two property co-occurrence, if larger patterns fail. details gives exact statistics for
-# two property co-occurrence, whenever possible. limitsPlus attempts at least a limit-based estimate,
-# limitsPlusSimple can stay with yes/no answer for co-occurrence for performance reasons (with some count information
-# imputed at later schema import steps). none and limits are faster, but can result in partially incomplete structure
-# information.
+# Description: Recover property-property relations, if the full query for a property fails, using small-property
+# instances, increasing LIMITs and samples, including singleton instance fallbacks. limits skips individual
+# property-pair checks; limitsPlusSimple checks unresolved pairs for existence without extra counts; limitsPlus also
+# counts newly confirmed individual pairs immediately, in both directions for common subjects or objects.
+# Counts already obtained during discovery or recovery are retained.
 # Required: true
-# Default: details
-# Allowed values: [none, limits, limitsPlus, limitsPlusSimple, detailsBase, details]
-propertyPropertyLinkCheckBackupMode: "details"
+# Default: limitsPlus
+# Allowed values: [limits, limitsPlusSimple, limitsPlus]
+propertyPropertyLinkCheckBackupMode: "limitsPlus"
 
 # ------------------------------------------------------------
 # SOURCE/TARGET & DOMAIN/RANGE
@@ -112,6 +110,7 @@ calculateSourceAndTargetPairs: true
 
 # Description: Recount class-property triple counts that were found only from limited or partial data (LIMIT queries,
 # instance samples). All and CPRels recount them with individual queries, None keeps the estimated counts.
+# This parameter does not control property-property counts (see propertyPropertyLinkCheckBackupMode).
 # Required: false
 # Default: None
 # Allowed values: [All, CPRels, None]
