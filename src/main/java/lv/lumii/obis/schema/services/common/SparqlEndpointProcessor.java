@@ -40,6 +40,7 @@ public class SparqlEndpointProcessor {
 
     private static final int RETRY_COUNT = 2;
     private static final int FAST_QUERY_RETRY_SECONDS = 15;
+    private static final long FAST_QUERY_RETRY_NANOS = Duration.ofSeconds(FAST_QUERY_RETRY_SECONDS).toNanos();
     private static final long HEALTH_CHECK_TIMEOUT_SECONDS = 120L;
     private static final Set<Integer> GET_REJECTION_STATUS_CODES = Set.of(403, 405, 414, 431);
     private static final AtomicLong HEALTH_CHECK_SEQUENCE = new AtomicLong();
@@ -272,6 +273,10 @@ public class SparqlEndpointProcessor {
                         QueryResponse retried = requestData(request, queryName, sparqlQuery, loggedQuery, queryType, timeout, ++attempt, withRetry);
                         Long retriedFailureDurationNanos = retried.getShortestFailedAttemptDurationNanos();
                         if (retriedFailureDurationNanos != null) {
+                            // Preserve whether both endpoint failures were fast before retaining only the shorter duration.
+                            retried.setBothAttemptsFailedFast(retried.hasErrors()
+                                    && failedAttemptDurationNanos < FAST_QUERY_RETRY_NANOS
+                                    && retriedFailureDurationNanos < FAST_QUERY_RETRY_NANOS);
                             retried.setShortestFailedAttemptDurationNanos(Math.min(failedAttemptDurationNanos, retriedFailureDurationNanos));
                         } else if (!retried.hasErrors()) {
                             retried.setShortestFailedAttemptDurationNanos(failedAttemptDurationNanos);

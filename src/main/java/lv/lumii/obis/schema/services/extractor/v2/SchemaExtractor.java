@@ -1405,10 +1405,16 @@ public class SchemaExtractor {
         ClassPropertyContext firstPass;
     }
 
-    private static final class InstanceBatchResult<K> {
+    private static class InstanceBatchResult<K> {
         final Map<K, Long> counts = new LinkedHashMap<>();
         final BitSet covered = new BitSet();
     }
+
+    private static final class ClassInstanceBatchResult extends InstanceBatchResult<String> {
+        int unrestrictedCovered;
+    }
+
+    private record ClassSideResponse(SparqlQueryBuilder query, QueryResponse response, boolean unrestricted) {}
 
     private static final class PropertyInstance {
         final String term;
@@ -1706,7 +1712,6 @@ public class SchemaExtractor {
                 : determineClassOutgoingProperties(context, clazz, null);
         if (counts != null) {
             counts.forEach((name, count) -> recordClassSideRelation(context, clazz, name, count.getTripleCount(), null, true, false));
-            recordClassSideCoverage(context, clazz, 7);
             context.classes.get(clazz).complete = true;
             classPropertyClassQuality(context, clazz, 7);
             refreshClassPropertyCountMarks(context);
@@ -1715,18 +1720,24 @@ public class SchemaExtractor {
         if (!smallClassPropertyEntity(classPropertyClassSize(clazz)) || !noClassBlankNodes(context, clazz)) return;
         List<String> instances = readClassInstances(context, clazz, 0);
         if (instances == null || instances.size() > CLASS_PROPERTY_INSTANCE_LIMIT) return;
-        InstanceBatchResult<String> result = executeClassInstanceBatches(context, clazz, instances, context.target
+        ClassInstanceBatchResult result = executeClassInstanceBatches(context, clazz, instances, context.target
                 ? "Retrieval of instance incoming properties not successful. Instance-based options for determining the properties of an instance collection may be limited."
                 : "Retrieval of instance (outgoing) properties not successful. Instance-based options for determining the properties of an instance collection may be limited.");
-        boolean complete = result.covered.cardinality() == instances.size();
-        result.counts.forEach((name, count) -> recordClassSideRelation(context, clazz, name, count,
-                complete ? null : (long) result.covered.cardinality(), complete, !complete));
-        if (complete) {
-            recordClassSideCoverage(context, clazz, 7);
+        int successful = result.covered.cardinality();
+        result.counts.forEach((name, count) -> {
+            int covered = context.activeProperties.containsKey(name) ? successful : result.unrestrictedCovered;
+            boolean exact = covered == instances.size();
+            recordClassSideRelation(context, clazz, name, count, exact ? null : (long) covered, exact, !exact);
+        });
+        if (instances.isEmpty() ? classSidePropertyScope(context) == null : result.unrestrictedCovered == instances.size()) {
+            recordUnrestrictedClassSideCoverage(context, clazz, 7);
+        } else if (result.unrestrictedCovered > 0) {
+            recordUnrestrictedClassSideCoverage(context, clazz, 5);
+        }
+        if (successful == instances.size()) {
             context.classes.get(clazz).complete = true;
             classPropertyClassQuality(context, clazz, 7);
-        } else if (!result.covered.isEmpty()) {
-            recordClassSideCoverage(context, clazz, 5);
+        } else if (successful > 0) {
             classPropertyClassQuality(context, clazz, 5);
         }
         refreshClassPropertyCountMarks(context);
@@ -1755,24 +1766,32 @@ public class SchemaExtractor {
 
     // Reuse discovery only at the matching class-side scope and retain live query failures for the existing diagnostics.
     private Map<String, TripleCount> determineClassProperties(ClassPropertyContext context, SchemaClass clazz, Long limit) {
-        Map<String, TripleCount> discoveryCounts = reuseClassPropertyDiscoveryCounts(context, clazz, limit);
-        if (discoveryCounts != null) return discoveryCounts;
+        boolean unrestricted = classSidePropertyScope(context) == null;
+        Map<String, TripleCount> discoveryCounts = reuseClassPropertyDiscoveryCounts(context, clazz, limit, unrestricted);
+        if (discoveryCounts != null) {
+            if (unrestricted) recordUnrestrictedClassSideCoverage(context, clazz, limit == null ? 7 : 4);
+            return discoveryCounts;
+        }
 
         SchemaExtractorQueries name = countedClassPropertyQueryName(context.request, context.target, limit);
-        SparqlQueryBuilder query = classPropertiesQuery(context, clazz, name);
-        if (limit != null) query.withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
-        QueryResponse response = sparqlEndpointProcessor.read(context.request, query);
-        Map<String, TripleCount> counts = context.target ? getClassIncomingProperties(context, response, limit) : getClassOutgoingProperties(context, response, limit);
+        ClassSideResponse attempt = readClassSideQuery(context, scope -> {
+            SparqlQueryBuilder query = classPropertiesQuery(context, clazz, name, scope);
+            if (limit != null) query.withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
+            return query;
+        });
+        Map<String, TripleCount> counts = getClassProperties(context, attempt, limit);
         if (counts == null) {
-            if (limit == null) addExtractionMessage(context.schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT, clazz.getFullName(), null, query);
+            if (limit == null) addExtractionMessage(context.schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT, clazz.getFullName(), null, attempt.query());
             else if (limit == CLASS_PROPERTY_LIMITS[0]) context.classes.get(clazz).initialLimitFailure =
-                    addExtractionMessage(context.schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT, clazz.getFullName(), null, query);
+                    addExtractionMessage(context.schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT, clazz.getFullName(), null, attempt.query());
+        } else if (attempt.unrestricted()) {
+            recordUnrestrictedClassSideCoverage(context, clazz, limit == null ? 7 : 4);
         }
         return counts;
     }
 
     // Reuse only in-scope counts while honoring the relation and count evidence already obtained by CP.
-    private Map<String, TripleCount> reuseClassPropertyDiscoveryCounts(ClassPropertyContext context, SchemaClass clazz, Long limit) {
+    private Map<String, TripleCount> reuseClassPropertyDiscoveryCounts(ClassPropertyContext context, SchemaClass clazz, Long limit, boolean unrestricted) {
         SchemaClass.PropertyDiscoveryCounts discoveryCounts = context.target
                 ? clazz.getIncomingPropertyDiscoveryCounts() : clazz.getOutgoingPropertyDiscoveryCounts();
         if (discoveryCounts == null || !Objects.equals(discoveryCounts.limit(), limit)) return null;
@@ -1786,7 +1805,7 @@ public class SchemaExtractor {
 
         Map<String, TripleCount> counts = new LinkedHashMap<>();
         discoveryCounts.counts().forEach((name, count) -> {
-            if (classSidePropertyName(context, name) == null) return;
+            if (classSidePropertyName(context, name, unrestricted) == null) return;
             TripleCount existing = links.get(name);
             SchemaExtractorPropertyNodeInfo property = context.properties.get(name);
             if (existing == null && property != null && context.propertyStates.get(property).complete) return;
@@ -1797,19 +1816,9 @@ public class SchemaExtractor {
         return counts;
     }
 
-    // Share validated grouped-count conversion instead of maintaining a separate outgoing parser.
-    protected Map<String, TripleCount> getClassOutgoingProperties(ClassPropertyContext context, QueryResponse response, Long base) {
-        return getClassProperties(context, response, base);
-    }
-
-    // Use the same grouped-property parser for incoming results while preserving the supplied sample base.
-    protected Map<String, TripleCount> getClassIncomingProperties(ClassPropertyContext context, QueryResponse response, Long base) {
-        return getClassProperties(context, response, base);
-    }
-
     // Resolve only considered properties and distinguish a valid empty group list from a malformed response.
-    private Map<String, TripleCount> getClassProperties(ClassPropertyContext context, QueryResponse response, Long base) {
-        Map<String, Long> counts = readGroupedCounts(response, "property", row -> classSidePropertyName(context, row.getValue("property")), true);
+    private Map<String, TripleCount> getClassProperties(ClassPropertyContext context, ClassSideResponse attempt, Long base) {
+        Map<String, Long> counts = readClassSideCounts(context, attempt);
         if (counts == null) return null;
         Map<String, TripleCount> result = new LinkedHashMap<>();
         counts.forEach((name, count) -> result.put(name, new TripleCount(count, base)));
@@ -1856,20 +1865,24 @@ public class SchemaExtractor {
         }
         if (best != null) {
             best.forEach((name, count) -> recordClassSideRelation(context, clazz, name, count.getTripleCount(), count.getTripleCountBase(), false, true));
-            recordClassSideCoverage(context, clazz, 4);
             setClassPropertyLimit(context, clazz, bestLimit);
             if (classPropertyClassQuality(context, clazz) < 4) classPropertyClassQuality(context, clazz, 4);
         } else {
             List<String> instances = readClassInstances(context, clazz, CLASS_PROPERTY_INSTANCE_LIMIT);
             if (instances == null || instances.isEmpty()) return;
-            InstanceBatchResult<String> result = executeClassInstanceBatches(context, clazz, instances);
+            ClassInstanceBatchResult result = executeClassInstanceBatches(context, clazz, instances);
             int successful = result.covered.cardinality();
             boolean enoughRetrieved = instances.size() >= 500 || size != null && size >= 0 && (long) instances.size() * 2 >= size;
             boolean usableCounts = enoughRetrieved && (long) successful * 2 >= instances.size();
-            result.counts.forEach((name, count) -> recordClassSideRelation(context, clazz, name,
-                    usableCounts ? count : null, usableCounts ? (long) successful : null, false, usableCounts));
+            boolean usableUnrestrictedCounts = enoughRetrieved && (long) result.unrestrictedCovered * 2 >= instances.size();
+            result.counts.forEach((name, count) -> {
+                boolean inScope = context.activeProperties.containsKey(name);
+                boolean usable = inScope ? usableCounts : usableUnrestrictedCounts;
+                int covered = inScope ? successful : result.unrestrictedCovered;
+                recordClassSideRelation(context, clazz, name, usable ? count : null, usable ? (long) covered : null, false, usable);
+            });
+            if (usableUnrestrictedCounts) recordUnrestrictedClassSideCoverage(context, clazz, 4);
             if (usableCounts) {
-                recordClassSideCoverage(context, clazz, 4);
                 // Downgrade only when this instance backup meets the existing sample coverage criteria, including empty successful results.
                 SchemaExtractorMessage failure = context.classes.get(clazz).initialLimitFailure;
                 if (failure != null) failure.setMessageLevel(NOTE);
@@ -2101,32 +2114,46 @@ public class SchemaExtractor {
     }
 
     // Build class-instance batches with the same active property scope used by the aggregate and LIMIT queries.
-    private InstanceBatchResult<String> executeClassInstanceBatches(ClassPropertyContext context, SchemaClass clazz, List<String> instances) {
+    private ClassInstanceBatchResult executeClassInstanceBatches(ClassPropertyContext context, SchemaClass clazz, List<String> instances) {
         return executeClassInstanceBatches(context, clazz, instances, null);
     }
 
     // Supply the small-class diagnostic text without applying it to the sample path that retains an empty message.
-    private InstanceBatchResult<String> executeClassInstanceBatches(ClassPropertyContext context, SchemaClass clazz, List<String> instances, String text) {
+    private ClassInstanceBatchResult executeClassInstanceBatches(ClassPropertyContext context, SchemaClass clazz, List<String> instances, String text) {
         SchemaExtractorQueries name = context.target
                 ? selectQuery(context.request.getExactCountCalculations(), FIND_INSTANCE_INCOMING_PROPERTIES, FIND_INSTANCE_INCOMING_PROPERTIES_DISTINCT)
                 : selectQuery(context.request.getExactCountCalculations(), FIND_INSTANCE_OUTGOING_PROPERTIES, FIND_INSTANCE_OUTGOING_PROPERTIES_DISTINCT);
-        InstanceBatchResult<String> result = new InstanceBatchResult<>();
-        executeInstanceBatches(context.schema, context.request, instances, 0, instances.size(), () -> classPropertiesQuery(context, clazz, name),
-                response -> readGroupedCounts(response, "property", row -> classSidePropertyName(context, row.getValue("property")), true),
-                result, context.classes.get(clazz), clazz.getFullName(), text);
+        ClassInstanceBatchResult result = new ClassInstanceBatchResult();
+        executeInstanceBatches(0, instances.size(), (from, to) -> {
+            List<String> batch = instances.subList(from, to);
+            ClassSideResponse attempt = readClassSideQuery(context, scope ->
+                    withInstanceBindings(context.request, classPropertiesQuery(context, clazz, name, scope), batch));
+            Map<String, Long> counts = readClassSideCounts(context, attempt);
+            if (counts == null && batch.size() == 1) {
+                reportSingletonFailure(context.schema, context.classes.get(clazz), clazz.getFullName(), attempt.query(), text);
+            } else if (counts != null && attempt.unrestricted()) {
+                result.unrestrictedCovered += batch.size();
+            }
+            return counts;
+        }, result);
         return result;
     }
 
-    private String classSidePropertyName(ClassPropertyContext context, String name) {
+    private Map<String, Long> readClassSideCounts(ClassPropertyContext context, ClassSideResponse attempt) {
+        return readGroupedCounts(attempt.response(), "property",
+                row -> classSidePropertyName(context, row.getValue("property"), attempt.unrestricted()), true);
+    }
+
+    private String classSidePropertyName(ClassPropertyContext context, String name, boolean unrestricted) {
         if (context.activeProperties.containsKey(name)) return name;
-        return context.discovery != null && classSidePropertyScope(context) == null
+        return context.discovery != null && unrestricted
                 && !context.discovery.originalNames().contains(name)
                 && isNotExcludedResource(name, context.request.getExcludedNamespaces())
                 && SchemaUtil.isValidURI(name) ? name : null;
     }
 
-    private void recordClassSideCoverage(ClassPropertyContext context, SchemaClass clazz, int quality) {
-        if (context.discovery != null && classSidePropertyScope(context) == null) {
+    private void recordUnrestrictedClassSideCoverage(ClassPropertyContext context, SchemaClass clazz, int quality) {
+        if (context.discovery != null) {
             ClassPropertyState state = context.classes.get(clazz);
             state.unrestrictedClassCoverage = Math.max(state.unrestrictedClassCoverage, quality);
         }
@@ -2431,13 +2458,28 @@ public class SchemaExtractor {
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, predicate).withContextParam("<classValuesClause>", scope);
     }
 
-    // Apply the residual-property clause as a restriction of the original scope for all subsequent class query forms.
-    private SparqlQueryBuilder classPropertiesQuery(ClassPropertyContext context, SchemaClass clazz, SchemaExtractorQueries name) {
+    // Retry an automatically restricted class query without its property VALUES clause after two fast endpoint failures.
+    private ClassSideResponse readClassSideQuery(ClassPropertyContext context,
+                                                 java.util.function.Function<Set<String>, SparqlQueryBuilder> factory) {
+        Set<String> scope = classSidePropertyScope(context);
+        SparqlQueryBuilder query = factory.apply(scope);
+        QueryResponse response = sparqlEndpointProcessor.read(context.request, query);
+        if (scope != null && context.request.getIncludedProperties().isEmpty()
+                && response.isBothAttemptsFailedFast()
+                && StringUtils.contains(query.getQueryString(), query.getContextMap().get("<propertyValuesClause>"))) {
+            query = factory.apply(null);
+            response = sparqlEndpointProcessor.read(context.request, query);
+            scope = null;
+        }
+        return new ClassSideResponse(query, response, scope == null);
+    }
+
+    // Keep the property scope separate from the class, instance, and LIMIT bindings.
+    private SparqlQueryBuilder classPropertiesQuery(ClassPropertyContext context, SchemaClass clazz, SchemaExtractorQueries name, Set<String> scope) {
         SparqlQueryBuilder query = classPropertyQuery(context, name)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, clazz.getClassificationProperty())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, clazz.getFullName(), clazz.getIsLiteral())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL, clazz.getFullName(), clazz.getIsLiteral());
-        Set<String> scope = classSidePropertyScope(context);
         updateValueClause(query, scope, "<propertyValuesClause>", SPARQL_QUERY_BINDING_NAME_PROPERTY);
         updateValueClause(query, scope, SPARQL_QUERY_BINDING_NAME_VALUES, SPARQL_QUERY_BINDING_NAME_PROPERTY);
         return query;

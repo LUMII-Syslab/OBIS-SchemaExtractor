@@ -14,6 +14,7 @@ public class QueryResponse {
 
     private long executionTime;
     private Long shortestFailedAttemptDurationNanos;
+    private boolean bothAttemptsFailedFast;
 
     private List<QueryResult> results;
 
@@ -27,6 +28,10 @@ public class QueryResponse {
 
     public Long getShortestFailedAttemptDurationNanos() {
         return shortestFailedAttemptDurationNanos;
+    }
+
+    public boolean isBothAttemptsFailedFast() {
+        return bothAttemptsFailedFast;
     }
 
     public List<QueryResult> getResults() {
