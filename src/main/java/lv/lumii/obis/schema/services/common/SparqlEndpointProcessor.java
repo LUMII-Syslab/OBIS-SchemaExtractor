@@ -26,6 +26,8 @@ import org.apache.jena.sparql.engine.http.QueryExceptionHTTP;
 import org.apache.jena.sparql.exec.http.QueryExecutionHTTP;
 import org.apache.jena.sparql.exec.http.QueryExecutionHTTPBuilder;
 import org.apache.jena.sparql.exec.http.QuerySendMode;
+import org.apache.jena.sparql.syntax.ElementGroup;
+import org.apache.jena.sparql.syntax.ElementSubQuery;
 import org.springframework.stereotype.Service;
 
 import javax.annotation.Nonnull;
@@ -202,13 +204,13 @@ public class SparqlEndpointProcessor {
             log.info(queryBuilder.getQueryName() + (request.getTimeout() != null ? " (timeout: " + request.getTimeout() + "s)" : "") + "\n" + queryBuilder.getQueryStringForLogging());
         }
 
-        return requestData(request, queryBuilder.getQueryName(), queryBuilder.getQueryString(), queryBuilder.getQueryStringForLogging(), queryBuilder.getQueryType(), request.getTimeout(), 1, withRetry);
+        return requestData(request, queryBuilder.getQueryName(), queryBuilder.getQueryString(), queryBuilder.getQueryStringForLogging(), queryBuilder.getQueryType(), request.getTimeout(), 1, withRetry, false);
     }
 
     @Nonnull
     // Discard incomplete result streams on failure and keep error and retry logs on the same abbreviated query representation.
     private QueryResponse requestData(@Nonnull SparqlEndpointConfig request, @Nonnull String queryName, @Nonnull String sparqlQuery, String loggedQuery, @Nullable QueryType queryType,
-                                      @Nullable Long timeout, int attempt, boolean withRetry) {
+                                      @Nullable Long timeout, int attempt, boolean withRetry, boolean emptyResponseSeen) {
         LocalDateTime startTime = LocalDateTime.now();
         // Track failed-attempt durations separately so health checks and waiting cannot affect cardinality estimates.
         long attemptStartNanos = System.nanoTime();
@@ -232,19 +234,28 @@ public class SparqlEndpointProcessor {
             }
         } catch (Exception e) {
             long failedAttemptDurationNanos = System.nanoTime() - attemptStartNanos;
-            response.setShortestFailedAttemptDurationNanos(failedAttemptDurationNanos);
-            // Keep the 15-second decision for ordinary retries independent of health checks and waiting.
+            // Keep retry and estimate timing tied to the SELECT attempt, before any ASK or health check.
             long failedAttemptSeconds = Duration.between(startTime, LocalDateTime.now()).getSeconds();
+            boolean emptyHttp200 = SparqlResponseHttpClient.isEmptyHttp200Body(e);
+            if (emptyHttp200 && !emptyResponseSeen && confirmEmptySelectResponse(request, queryName, sparqlQuery, timeout, healthCheck)) {
+                response.setExecutionTime(Duration.between(startTime, LocalDateTime.now()).getSeconds());
+                response.setResults(new ArrayList<>());
+                return response;
+            }
+            response.setShortestFailedAttemptDurationNanos(failedAttemptDurationNanos);
             queryResults = null;
             int httpStatus = 0;
-            if (e instanceof QueryExceptionHTTP httpException) {
+            if (emptyHttp200) {
+                httpStatus = 200;
+                response.setQueryResponseError(new QueryResponseError(httpStatus, "Empty SELECT response body"));
+            } else if (e instanceof QueryExceptionHTTP httpException) {
                 httpStatus = httpException.getStatusCode();
                 response.setQueryResponseError(new QueryResponseError(httpStatus, httpException.getResponseMessage()));
             } else {
                 response.setQueryResponseError(new QueryResponseError(500, e.getMessage()));
             }
             String failureStatus = httpStatus > 0 ? "HTTP " + httpStatus : "no HTTP status, " + e.getClass().getSimpleName();
-            String loggedError = sparqlQuery.equals(loggedQuery) ? e.getMessage() : failureStatus;
+            String loggedError = emptyHttp200 ? "Empty SELECT response body" : sparqlQuery.equals(loggedQuery) ? e.getMessage() : failureStatus;
             String method = request.isPostRequest() ? "POST" : "GET";
             if (withRetry) {
                 log.error("SPARQL Endpoint Exception [{}] via {}: '{}'. This was attempt number {} for the query {}",
@@ -270,7 +281,8 @@ public class SparqlEndpointProcessor {
                             log.info("Retrying SPARQL query {} with {} after {} via {}", queryName,
                                     request.isPostRequest() ? "POST" : "GET", failureStatus, method);
                         }
-                        QueryResponse retried = requestData(request, queryName, sparqlQuery, loggedQuery, queryType, timeout, ++attempt, withRetry);
+                        QueryResponse retried = requestData(request, queryName, sparqlQuery, loggedQuery, queryType, timeout,
+                                attempt + 1, withRetry, emptyResponseSeen || emptyHttp200);
                         Long retriedFailureDurationNanos = retried.getShortestFailedAttemptDurationNanos();
                         if (retriedFailureDurationNanos != null) {
                             // Preserve whether both endpoint failures were fast before retaining only the shorter duration.
@@ -306,6 +318,44 @@ public class SparqlEndpointProcessor {
         }
 
         return response;
+    }
+
+    // An ASK can confirm that the SELECT had no rows but cannot recover an omitted result row.
+    private boolean confirmEmptySelectResponse(SparqlEndpointConfig request, String queryName, String sparqlQuery,
+                                              Long timeout, boolean healthCheck) {
+        try {
+            Query select = QueryFactory.create(sparqlQuery);
+            if (!select.isSelectType() || select.getAggregators().stream()
+                    .anyMatch(aggregate -> "COUNT".equals(aggregate.getAggregator().getName()))) return false;
+
+            Query ask = new Query(select.getPrologue());
+            if (select.explicitlySetBaseURI()) ask.setBaseURI(select.getBaseURI());
+            ask.setQueryAskType();
+            select.getGraphURIs().forEach(ask::addGraphURI);
+            select.getNamedGraphURIs().forEach(ask::addNamedGraphURI);
+            // The prologue and dataset clauses belong to the outer ASK.
+            select.setBaseURI(null);
+            select.getPrefixMapping().clearNsPrefixMap();
+            select.getGraphURIs().clear();
+            select.getNamedGraphURIs().clear();
+            if (select.getLimit() == 1) select.setLimit(Query.NOLIMIT);
+            ElementGroup pattern = new ElementGroup();
+            pattern.addElement(new ElementSubQuery(select));
+            ask.setQueryPattern(pattern);
+
+            try (QueryExecutionHTTP executor = getQueryExecutor(request.getEndpointUrl(), request.getGraphName(), ask.serialize(),
+                    request.isPostRequest(), request.getAcceptHeaderForSparqlResults(), timeout, healthCheck)) {
+                if (executor.execAsk()) {
+                    log.debug("ASK found rows for {} after an empty HTTP 200 response", queryName);
+                    return false;
+                }
+                log.debug("ASK confirmed no rows for {} after an empty HTTP 200 response", queryName);
+                return true;
+            }
+        } catch (Exception failure) {
+            log.debug("ASK could not confirm the empty HTTP 200 response for {}: {}", queryName, failure.getClass().getSimpleName());
+            return false;
+        }
     }
 
     private void buildQueryResultObject(@Nonnull List<QueryResult> queryResults, List<String> resultVariables, QuerySolution resultItem) {
@@ -428,7 +478,7 @@ public class SparqlEndpointProcessor {
         }
 
         // Preserve legacy callers by using their unchanged query for both execution and diagnostics.
-        return requestData(request, queryName, sparqlQuery, sparqlQuery, null, null, 1, true);
+        return requestData(request, queryName, sparqlQuery, sparqlQuery, null, null, 1, true, false);
     }
 
 }

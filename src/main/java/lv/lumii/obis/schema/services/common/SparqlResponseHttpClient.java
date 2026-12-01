@@ -36,6 +36,20 @@ final class SparqlResponseHttpClient extends HttpClient {
         this.delegate = delegate;
     }
 
+    private static final class EmptyHttp200BodyException extends IOException {
+        EmptyHttp200BodyException() {
+            super("HTTP 200 response body is empty");
+        }
+    }
+
+    // Jena wraps transport exceptions while preserving their causes.
+    static boolean isEmptyHttp200Body(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof EmptyHttp200BodyException) return true;
+        }
+        return false;
+    }
+
     @Override
     public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler) throws IOException, InterruptedException {
         return detectContentType(delegate.send(request, handler));
@@ -67,13 +81,22 @@ final class SparqlResponseHttpClient extends HttpClient {
         String contentType = response.headers().firstValue("Content-Type").orElse("");
         String mediaType = contentType.split(";", 2)[0].trim();
         Lang declaredFormat = WebContent.contentTypeToLangResultSet(mediaType);
-        if (declaredFormat != null && ResultSetReaderRegistry.isRegistered(declaredFormat)) return response;
+        boolean declaredReadable = declaredFormat != null && ResultSetReaderRegistry.isRegistered(declaredFormat);
+        boolean couldBeEmpty = response.statusCode() == 200
+                && response.headers().firstValueAsLong("Content-Length").orElse(0L) == 0L;
+        if (declaredReadable && !couldBeEmpty) return response;
 
-        BufferedInputStream input = new BufferedInputStream(body, PREFIX_LIMIT);
+        int prefixLimit = declaredReadable ? 1 : PREFIX_LIMIT;
+        BufferedInputStream input = new BufferedInputStream(body, prefixLimit);
         String type;
         try {
-            input.mark(PREFIX_LIMIT);
+            input.mark(prefixLimit);
             int first = input.read();
+            if (couldBeEmpty && first == -1) throw new EmptyHttp200BodyException();
+            if (declaredReadable) {
+                input.reset();
+                return new Response<>(response, (T) input, response.headers());
+            }
             int examined = 1;
             if (first == 0xef) {
                 if (input.read() == 0xbb && input.read() == 0xbf) {
