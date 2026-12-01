@@ -1,5 +1,9 @@
 package lv.lumii.obis.schema.services.common;
 
+import org.apache.jena.riot.Lang;
+import org.apache.jena.riot.WebContent;
+import org.apache.jena.riot.resultset.ResultSetReaderRegistry;
+
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSession;
@@ -23,7 +27,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 
-// Supply only absent response types from a bounded stream prefix; Jena still validates and parses the complete results.
+// Detect missing result types and JSON mislabeled with an unreadable type; Jena still parses the complete results.
 final class SparqlResponseHttpClient extends HttpClient {
     private static final int PREFIX_LIMIT = 4096;
     private final HttpClient delegate;
@@ -58,10 +62,14 @@ final class SparqlResponseHttpClient extends HttpClient {
     @SuppressWarnings("unchecked")
     private <T> HttpResponse<T> detectContentType(HttpResponse<T> response) throws IOException {
         if (response.statusCode() < 200 || response.statusCode() >= 300
-                || !response.headers().firstValue("Content-Type").orElse("").isBlank()
-                || !(response.body() instanceof InputStream)) return response;
+                || !(response.body() instanceof InputStream body)) return response;
 
-        BufferedInputStream input = new BufferedInputStream((InputStream) response.body(), PREFIX_LIMIT);
+        String contentType = response.headers().firstValue("Content-Type").orElse("");
+        String mediaType = contentType.split(";", 2)[0].trim();
+        Lang declaredFormat = WebContent.contentTypeToLangResultSet(mediaType);
+        if (declaredFormat != null && ResultSetReaderRegistry.isRegistered(declaredFormat)) return response;
+
+        BufferedInputStream input = new BufferedInputStream(body, PREFIX_LIMIT);
         String type;
         try {
             input.mark(PREFIX_LIMIT);
@@ -79,7 +87,7 @@ final class SparqlResponseHttpClient extends HttpClient {
             }
             input.reset();
             type = first == '{' ? "application/sparql-results+json"
-                    : first == '<' ? "application/sparql-results+xml" : null;
+                    : contentType.isBlank() && first == '<' ? "application/sparql-results+xml" : null;
         } catch (IOException failure) {
             try { input.close(); }
             catch (IOException closingFailure) { failure.addSuppressed(closingFailure); }

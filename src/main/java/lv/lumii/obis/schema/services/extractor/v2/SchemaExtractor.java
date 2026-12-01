@@ -58,6 +58,8 @@ public class SchemaExtractor {
     private static final String PROPERTY_PROCESSING = " - processing property %d/%d [%s]";
 
     private static final String INVALID_URI = "invalidURI";
+    private static final String CARDINALITY_ESTIMATE_MESSAGE = "The cardinality has been set on the basis of the query failure";
+    private static final String EMPTY_CARDINALITY_ESTIMATE_MESSAGE = "Cardinality estimate introduced on the basis of a failed empty response.";
 
     @Autowired
     @Setter
@@ -3933,8 +3935,15 @@ public class SchemaExtractor {
         Long shortestFailedAttempt = response.getShortestFailedAttemptDurationNanos();
         boolean estimated = request.getEstimateCardinalities() && shortestFailedAttempt != null
                 && shortestFailedAttempt > TimeUnit.SECONDS.toNanos(45);
-        addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY, property, contextClass, query,
-                estimated ? "The cardinality has been set on the basis of the query failure" : null);
+        String message = null;
+        if (estimated) {
+            String queryName = query.getQueryName();
+            boolean useEmptyResponseMessage = response.getResults().isEmpty()
+                    && (FIND_PROPERTY_MAX_CARDINALITY_FOR_SOURCE.name().equals(queryName)
+                    || FIND_INVERSE_PROPERTY_MAX_CARDINALITY.name().equals(queryName));
+            message = useEmptyResponseMessage ? EMPTY_CARDINALITY_ESTIMATE_MESSAGE : CARDINALITY_ESTIMATE_MESSAGE;
+        }
+        addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY, property, contextClass, query, message);
         return estimated;
     }
 
@@ -3946,7 +3955,10 @@ public class SchemaExtractor {
             if (message.getMessageLevel() == NOTE && message.getFunctionalityType() == SchemaExtractorMessage.FunctionalityType.CARDINALITY
                     && Objects.equals(propertyName, message.getEntity()) && message.getRelatedEntity() == null
                     && query.name().equals(message.getQueryName())) {
-                if ("The cardinality has been set on the basis of the query failure".equals(message.getMessage())) message.setMessage(null);
+                if (CARDINALITY_ESTIMATE_MESSAGE.equals(message.getMessage())
+                        || EMPTY_CARDINALITY_ESTIMATE_MESSAGE.equals(message.getMessage())) {
+                    message.setMessage(null);
+                }
                 return;
             }
         }

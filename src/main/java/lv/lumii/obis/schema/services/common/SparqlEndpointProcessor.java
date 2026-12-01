@@ -5,6 +5,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -38,6 +39,8 @@ public class SparqlEndpointProcessor {
 
     private static final int RETRY_COUNT = 2;
     private static final int FAST_QUERY_RETRY_SECONDS = 15;
+    private static final long HEALTH_CHECK_TIMEOUT_SECONDS = 120L;
+    private static final Set<Integer> GET_REJECTION_STATUS_CODES = Set.of(403, 405, 414, 431);
     private static final AtomicLong HEALTH_CHECK_SEQUENCE = new AtomicLong();
 
     private static final String[] FALLBACK_ACCEPT_HEADERS = {
@@ -121,7 +124,7 @@ public class SparqlEndpointProcessor {
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(ENDPOINT_HEALTH_CHECK.getSparqlQuery(), ENDPOINT_HEALTH_CHECK);
         SparqlEndpointConfig config = new SparqlEndpointConfig(request.getCorrelationId(), request.getEndpointUrl(), request.getGraphName(), request.getEnableLogging(),
                 request.getPostMethodAvailable() == null ? request.getPostMethod() : request.getPostMethodAvailable(),
-                request.getAcceptHeaderForSparqlResults(), null, null, null);
+                request.getAcceptHeaderForSparqlResults(), healthCheckTimeout(null), null, null);
 
         QueryResponse response = read(config, queryBuilder, false);
 
@@ -152,14 +155,19 @@ public class SparqlEndpointProcessor {
                 && QueryResponseError.NOT_ACCEPTABLE_MSG.equals(response.getQueryResponseError().getResponseMessage());
     }
 
-    // Use POST for retry health checks when initially available, preserving the regular query's method and timeout.
+    // Prefer available POST for retry health checks and cap their timeout independently of the regular query.
     private boolean checkEndpointHealthQuery(@Nonnull SparqlEndpointConfig config) {
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(ENDPOINT_HEALTH_CHECK.getSparqlQuery(), ENDPOINT_HEALTH_CHECK);
         SparqlEndpointConfig healthConfig = new SparqlEndpointConfig(config.getCorrelationId(), config.getEndpointUrl(), config.getGraphName(), config.isEnableLogging(),
                 config.getPostMethodAvailable() == null ? config.isPostRequest() : config.getPostMethodAvailable(),
-                config.getAcceptHeaderForSparqlResults(), config.getTimeout(), config.getDelayOnFailure(), config.getWaitingTimeForEndpoint());
+                config.getAcceptHeaderForSparqlResults(), healthCheckTimeout(config.getTimeout()), config.getDelayOnFailure(), config.getWaitingTimeForEndpoint());
         QueryResponse response = read(healthConfig, queryBuilder, false);
         return !response.hasErrors() && !response.getResults().isEmpty();
+    }
+
+    private static long healthCheckTimeout(@Nullable Long queryTimeout) {
+        return queryTimeout != null && queryTimeout > 0L
+                ? Math.min(queryTimeout, HEALTH_CHECK_TIMEOUT_SECONDS) : HEALTH_CHECK_TIMEOUT_SECONDS;
     }
 
     private void waitForEndpoint(@Nonnull SparqlEndpointConfig request, @Nonnull Long sleepTime) {
@@ -205,8 +213,9 @@ public class SparqlEndpointProcessor {
         QueryResponse response = new QueryResponse();
         List<QueryResult> queryResults = null;
         ResultSet resultSet;
+        boolean healthCheck = ENDPOINT_HEALTH_CHECK.name().equals(queryName);
         QueryExecutionHTTP queryExecutor = getQueryExecutor(request.getEndpointUrl(), request.getGraphName(), sparqlQuery, request.isPostRequest(),
-                request.getAcceptHeaderForSparqlResults(), timeout, ENDPOINT_HEALTH_CHECK.name().equals(queryName));
+                request.getAcceptHeaderForSparqlResults(), timeout, healthCheck);
         try {
             resultSet = queryExecutor.execSelect();
             if (attempt > 1) {
@@ -222,28 +231,42 @@ public class SparqlEndpointProcessor {
         } catch (Exception e) {
             long failedAttemptDurationNanos = System.nanoTime() - attemptStartNanos;
             response.setShortestFailedAttemptDurationNanos(failedAttemptDurationNanos);
-            // Measure failure before health checks or waiting so only fast regular queries may change method on their retry.
+            // Keep the 15-second decision for ordinary retries independent of health checks and waiting.
             long failedAttemptSeconds = Duration.between(startTime, LocalDateTime.now()).getSeconds();
             queryResults = null;
-            String loggedError = sparqlQuery.equals(loggedQuery) ? e.getMessage()
-                    : e instanceof QueryExceptionHTTP ? "HTTP " + ((QueryExceptionHTTP) e).getStatusCode() : e.getClass().getSimpleName();
-            if (e instanceof QueryExceptionHTTP) {
-                response.setQueryResponseError(new QueryResponseError(((QueryExceptionHTTP) e).getStatusCode(), ((QueryExceptionHTTP) e).getResponseMessage()));
+            int httpStatus = 0;
+            if (e instanceof QueryExceptionHTTP httpException) {
+                httpStatus = httpException.getStatusCode();
+                response.setQueryResponseError(new QueryResponseError(httpStatus, httpException.getResponseMessage()));
             } else {
                 response.setQueryResponseError(new QueryResponseError(500, e.getMessage()));
             }
+            String failureStatus = httpStatus > 0 ? "HTTP " + httpStatus : "no HTTP status, " + e.getClass().getSimpleName();
+            String loggedError = sparqlQuery.equals(loggedQuery) ? e.getMessage() : failureStatus;
+            String method = request.isPostRequest() ? "POST" : "GET";
             if (withRetry) {
-                log.error(String.format("SPARQL Endpoint Exception status '%s'. This was attempt number %d for the query %s", loggedError, attempt, queryName));
+                log.error("SPARQL Endpoint Exception [{}] via {}: '{}'. This was attempt number {} for the query {}",
+                        failureStatus, method, loggedError, attempt, queryName);
                 log.error("\n" + loggedQuery);
                 if (attempt < RETRY_COUNT) {
-                    log.warn(String.format("SPARQL queries encountered errors, running validation queries to check the endpoint availability - [ %s ]",
-                            SchemaUtil.getEndpointLinkText(request.getEndpointUrl(), request.getGraphName())));
-                    boolean endpointIsHealthyWithoutRetries = checkEndpointHealthAndStopExecutionOnError(request, true);
-                    if (!endpointIsHealthyWithoutRetries || !QueryType.SMALL.equals(queryType) || failedAttemptSeconds < FAST_QUERY_RETRY_SECONDS) {
+                    // A GET rejection warrants an immediate POST attempt regardless of the initial query duration.
+                    boolean immediatePostRetry = !healthCheck && !request.isPostRequest()
+                            && Boolean.TRUE.equals(request.getPostMethodAvailable()) && GET_REJECTION_STATUS_CODES.contains(httpStatus);
+                    boolean canRetry = immediatePostRetry;
+                    if (!immediatePostRetry) {
+                        log.warn(String.format("SPARQL queries encountered errors, running validation queries to check the endpoint availability - [ %s ]",
+                                SchemaUtil.getEndpointLinkText(request.getEndpointUrl(), request.getGraphName())));
+                        boolean endpointIsHealthyWithoutRetries = checkEndpointHealthAndStopExecutionOnError(request, true);
+                        canRetry = !endpointIsHealthyWithoutRetries || !QueryType.SMALL.equals(queryType) || failedAttemptSeconds < FAST_QUERY_RETRY_SECONDS;
+                    }
+                    if (canRetry) {
                         boolean originalPostMethod = request.isPostRequest();
-                        if (failedAttemptSeconds < FAST_QUERY_RETRY_SECONDS && !ENDPOINT_HEALTH_CHECK.name().equals(queryName)
-                                && Boolean.TRUE.equals(request.getGetMethodAvailable()) && Boolean.TRUE.equals(request.getPostMethodAvailable())) {
+                        boolean fastMethodSwitch = !healthCheck && failedAttemptSeconds < FAST_QUERY_RETRY_SECONDS
+                                && Boolean.TRUE.equals(request.getGetMethodAvailable()) && Boolean.TRUE.equals(request.getPostMethodAvailable());
+                        if (immediatePostRetry || fastMethodSwitch) {
                             request.setPostRequest(!originalPostMethod);
+                            log.info("Retrying SPARQL query {} with {} after {} via {}", queryName,
+                                    request.isPostRequest() ? "POST" : "GET", failureStatus, method);
                         }
                         QueryResponse retried = requestData(request, queryName, sparqlQuery, loggedQuery, queryType, timeout, ++attempt, withRetry);
                         Long retriedFailureDurationNanos = retried.getShortestFailedAttemptDurationNanos();
@@ -257,7 +280,7 @@ public class SparqlEndpointProcessor {
                     }
                 }
             } else {
-                log.error(String.format("SPARQL Endpoint Exception status '%s' for the query %s", loggedError, queryName));
+                log.error("SPARQL Endpoint Exception [{}] via {}: '{}' for the query {}", failureStatus, method, loggedError, queryName);
                 log.error("\n" + loggedQuery);
             }
         } finally {
@@ -315,7 +338,7 @@ public class SparqlEndpointProcessor {
         queryResults.add(queryResult);
     }
 
-    // Infer missing JSON/XML response types while retaining Jena's selected client, connection pool and normal content negotiation.
+    // Recover missing or unusable result types while retaining Jena's client, connection pool and content negotiation.
     private QueryExecutionHTTP getQueryExecutor(@Nonnull String endpointUrl, @Nullable String graphName, @Nonnull String query, boolean isPostMethod,
                                                 @Nullable String acceptHeaderForSparqlResults, @Nullable Long timeout, boolean healthCheck) {
 
