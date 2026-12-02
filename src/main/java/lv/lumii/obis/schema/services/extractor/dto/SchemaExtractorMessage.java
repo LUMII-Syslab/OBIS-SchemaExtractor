@@ -9,8 +9,11 @@ public class SchemaExtractorMessage {
 
     public enum MessageLevel {ERROR, WARNING, WARNING_HIGH, WARNING_LOW, MESSAGE, NOTE, INFO, OK}
 
-    // which kind of schema information is affected by the failed query: the structure (class-property links) or the counts
-    public enum FunctionalityType {STRUCT, COUNT}
+    // which part of the extraction the message is about
+    public enum FunctionalityType {
+        STRUCT, DISTINCT, COUNT, STRUCT_SUB, BLANKS, STRUCT_URL_LITERAL, STRUCT_INSTANCE, STRUCT_PP, STRUCT_PAIRS,
+        CLOSED_SOURCE_TARGET, DATATYPE, DOMAIN_RANGE, CARDINALITY, INSTANCE_NAMESPACES, LABELS, INVALID_URI
+    }
 
     private MessageLevel messageLevel;
     private FunctionalityType functionalityType;

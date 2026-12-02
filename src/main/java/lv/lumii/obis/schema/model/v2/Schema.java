@@ -48,6 +48,9 @@ public class Schema {
     @JsonProperty("HasWarnings")
     private Boolean hasWarnings;
 
+    @JsonProperty("HasMessages")
+    private Boolean hasMessages;
+
     @JsonProperty("HasNotes")
     private Boolean hasNotes;
 
@@ -94,13 +97,19 @@ public class Schema {
 
     @Nonnull
     public Boolean getHasWarnings() {
-        hasWarnings = hasMessageFlag(SchemaExtractorMessage.MessageLevel.WARNING) || hasMessageFlag(SchemaExtractorMessage.MessageLevel.WARNING_LOW);
+        hasWarnings = hasMessageFlag(SchemaExtractorMessage.MessageLevel.WARNING);
         return hasWarnings;
     }
 
     @Nonnull
+    public Boolean getHasMessages() {
+        hasMessages = hasMessageFlag(SchemaExtractorMessage.MessageLevel.MESSAGE);
+        return hasMessages;
+    }
+
+    @Nonnull
     public Boolean getHasNotes() {
-        hasNotes = hasMessageFlag(SchemaExtractorMessage.MessageLevel.INFO);
+        hasNotes = hasMessageFlag(SchemaExtractorMessage.MessageLevel.NOTE) || hasMessageFlag(SchemaExtractorMessage.MessageLevel.INFO);
         return hasNotes;
     }
 

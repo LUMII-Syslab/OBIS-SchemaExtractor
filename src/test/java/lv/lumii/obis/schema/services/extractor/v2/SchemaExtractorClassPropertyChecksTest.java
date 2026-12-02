@@ -24,6 +24,7 @@ import java.util.List;
 import java.util.function.Predicate;
 
 import static lv.lumii.obis.schema.services.extractor.dto.SchemaExtractorMessage.FunctionalityType.STRUCT;
+import static lv.lumii.obis.schema.services.extractor.dto.SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE;
 import static lv.lumii.obis.schema.services.extractor.dto.SchemaExtractorMessage.MessageLevel.*;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -59,7 +60,7 @@ class SchemaExtractorClassPropertyChecksTest {
 
         assertLinkedClass(property(schema, "p").getSourceClasses(), "A", 3L, null);
         assertThat(property(schema, "p").getSourceClassesOK()).isEqualTo(7);
-        assertThat(messages(schema, INFO, "p")).isEmpty();
+        assertThat(messages(schema, NOTE, "p")).isEmpty();
     }
 
     @Test
@@ -76,7 +77,7 @@ class SchemaExtractorClassPropertyChecksTest {
 
         Schema schema = extract(request());
 
-        assertThat(messages(schema, MESSAGE, "country")).extracting(SchemaExtractorMessage::getQueryName)
+        assertThat(messages(schema, NOTE, "country")).extracting(SchemaExtractorMessage::getQueryName)
                 .contains("FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_INSTANCES", "FIND_INSTANCE_INCOMING_PROPERTIES");
     }
 
@@ -127,7 +128,7 @@ class SchemaExtractorClassPropertyChecksTest {
         assertLinkedClass(property(schema, "p").getSourceClasses(), "A", 3L, null);
         assertLinkedClass(property(schema, "p").getTargetClasses(), "B", 3L, null);
         assertThat(property(schema, "p").getSourceClassesOK()).isEqualTo(7);
-        assertThat(messages(schema, INFO, "p")).isNotEmpty();
+        assertThat(messages(schema, NOTE, "p")).isNotEmpty();
         assertThat(endpoint.getExecutedQueries()).anyMatch(query -> query.contains("VALUES ?x") && query.contains(iri("p")));
         assertThat(endpoint.getExecutedQueries()).noneMatch(SchemaExtractorClassPropertyChecksTest::isClassPropertiesQuery);
     }
@@ -145,7 +146,7 @@ class SchemaExtractorClassPropertyChecksTest {
         // only the not handled property is in the class based queries
         assertThat(endpoint.getExecutedQueries()).anyMatch(query -> query.contains("GROUP BY ?property") && query.contains("VALUES ?property { " + iri("p") + " }"));
         // the failed instance based property check: one failed single instance query is reported per direction
-        assertThat(messages(schema, MESSAGE, "p")).hasSize(2);
+        assertThat(messages(schema, NOTE, "p")).filteredOn(message -> message.getFunctionalityType() == STRUCT_INSTANCE).hasSize(2);
     }
 
     @ParameterizedTest
@@ -167,7 +168,7 @@ class SchemaExtractorClassPropertyChecksTest {
         assertThat(clazz(schema, "A").getOutgoingPropertiesOK()).isEqualTo(7);
         assertThat(property(schema, "p").getSourceClassesOK()).isEqualTo(7);
         // the class based (pass 2) and the sample based (pass 3) instance checks report together only the first failed single instance query
-        assertThat(messages(schema, MESSAGE, "A")).filteredOn(message -> "FIND_INSTANCE_OUTGOING_PROPERTIES".equals(message.getQueryName())).hasSize(1);
+        assertThat(messages(schema, NOTE, "A")).filteredOn(message -> "FIND_INSTANCE_OUTGOING_PROPERTIES".equals(message.getQueryName())).hasSize(1);
     }
 
     @ParameterizedTest
@@ -240,7 +241,7 @@ class SchemaExtractorClassPropertyChecksTest {
 
         assertThat(property(schema, "s").getSourceClasses()).isEmpty();
         assertThat(property(schema, "s").getSourceClassesOK()).isEqualTo(7);
-        assertThat(messages(schema, INFO, "s")).isEmpty();
+        assertThat(messages(schema, NOTE, "s")).isEmpty();
     }
 
     @Test

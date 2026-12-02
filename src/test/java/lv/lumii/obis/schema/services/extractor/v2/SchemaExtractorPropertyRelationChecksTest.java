@@ -90,7 +90,7 @@ class SchemaExtractorPropertyRelationChecksTest {
 
         assertLinks(property(schema, "a"), OUTGOING, link("a", 3L, null), link("b", 2L, null), link("m", 2L, null), link("r", 1L, null), link(RDF.type.getURI(), 1L, null));
         assertThat(quality(property(schema, "a"), OUTGOING)).isEqualTo(7);
-        assertThat(messages(schema, INFO, "a")).extracting(SchemaExtractorMessage::getQueryName).containsExactly("FIND_PROPERTY_OUTGOING_PROPERTIES");
+        assertThat(messages(schema, NOTE, "a")).extracting(SchemaExtractorMessage::getQueryName).containsExactly("FIND_PROPERTY_OUTGOING_PROPERTIES");
         assertThat(endpoint.getExecutedQueries()).anyMatch(query -> query.contains("VALUES ?x") && query.contains(iri("s3")) && query.contains("?x ?property ?y"));
     }
 
@@ -112,7 +112,7 @@ class SchemaExtractorPropertyRelationChecksTest {
         // less than 30% covered: the relations are kept without counts
         assertThat(link(property(schema, "sm"), OUTGOING, "b")).isEqualTo(link("b", null, null));
         // the first failed single instance query is reported once per reference property and relation type
-        assertThat(messages(schema, MESSAGE, "a")).extracting(SchemaExtractorMessage::getQueryName, SchemaExtractorMessage::getMessage)
+        assertThat(messages(schema, NOTE, "a")).filteredOn(message -> isType(message, "STRUCT_INSTANCE")).extracting(SchemaExtractorMessage::getQueryName, SchemaExtractorMessage::getMessage)
                 .containsExactly(tuple("FIND_INSTANCE_OUTGOING_PROPERTIES", "Property relation instance check: outgoing"));
         if (mode == SchemaExtractorRequestDto.PropertyRelationsCheckMode.limits) {
             // a, m and sm stay incomplete: a and m keep the instance based 5, sm gets 2 (2 unresolved pairs of 10 properties)
@@ -148,7 +148,7 @@ class SchemaExtractorPropertyRelationChecksTest {
         } else {
             assertThat(quality(property(schema, "big"), OUTGOING)).isEqualTo(4);
             assertThat(quality(property(schema, "sm"), OUTGOING)).isEqualTo(2);
-            assertThat(schema.getMessages()).anyMatch(message -> message.getMessageLevel() == WARNING && isType(message, "STRUCT")
+            assertThat(schema.getMessages()).anyMatch(message -> message.getMessageLevel() == MESSAGE && isType(message, "STRUCT_PP")
                     && List.of(NS + "big", NS + "sm").contains(message.getEntity()) && List.of(NS + "big", NS + "sm").contains(message.getRelatedEntity()));
         }
     }
@@ -216,7 +216,7 @@ class SchemaExtractorPropertyRelationChecksTest {
                 // both directions are counted; the failed direction stays without a count and is reported as a NOTE
                 assertThat(link(property(schema, "b"), OUTGOING, "sm")).isEqualTo(link("sm", 4L, null));
                 assertThat(link(property(schema, "sm"), OUTGOING, "b")).isEqualTo(link("b", null, null));
-                assertThat(messages(schema, NOTE, "sm")).hasSize(1).allMatch(message -> isType(message, "COUNT") && (NS + "b").equals(message.getRelatedEntity()));
+                assertThat(messages(schema, NOTE, "sm")).filteredOn(message -> isType(message, "COUNT")).hasSize(1).allMatch(message -> (NS + "b").equals(message.getRelatedEntity()));
                 assertThat(messages(schema, MESSAGE, "b")).noneMatch(message -> isType(message, "COUNT"));
             }
         }
@@ -357,7 +357,7 @@ class SchemaExtractorPropertyRelationChecksTest {
 
         Schema schema = run("incoming-pairs-failed", request());
 
-        assertThat(schema.getMessages()).filteredOn(message -> message.getMessageLevel() == WARNING && isType(message, "STRUCT")).extracting(SchemaExtractorMessage::getQueryName)
+        assertThat(schema.getMessages()).filteredOn(message -> message.getMessageLevel() == MESSAGE && isType(message, "STRUCT_PP") && message.getQueryName().startsWith("CHECK_")).extracting(SchemaExtractorMessage::getQueryName)
                 .containsExactlyInAnyOrder("CHECK_PROPERTY_INCOMING_PROPERTY_NONLITERAL", "CHECK_PROPERTY_INCOMING_PROPERTY");
         assertThat(schema.getMessages()).filteredOn(message -> message.getMessageLevel() == MESSAGE && isType(message, "COUNT")).extracting(SchemaExtractorMessage::getQueryName)
                 .containsExactlyInAnyOrder("CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_NONLITERAL", "CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_NONLITERAL",
@@ -405,7 +405,7 @@ class SchemaExtractorPropertyRelationChecksTest {
 
         assertThat(property(schema, "c").getIncomingProperties()).isEmpty();
         assertThat(quality(property(schema, "c"), INCOMING)).isEqualTo(7);
-        assertThat(messages(schema, INFO, "c")).isEmpty();
+        assertThat(messages(schema, NOTE, "c")).isEmpty();
     }
 
     private Schema run(String scenario, SchemaExtractorRequestDto request) {

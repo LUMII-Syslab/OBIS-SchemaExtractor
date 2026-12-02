@@ -167,8 +167,7 @@ public class SchemaExtractor {
             for (SchemaExtractorRequestedClassDto includedClass : request.getIncludedClasses()) {
                 if (!SchemaUtil.isValidURI(includedClass.getClassName())) {
                     log.error(request.getCorrelationId() + " - invalid class URI will not be processed - " + includedClass.getClassName());
-                    schema.getMessages().add(new SchemaExtractorMessage(ERROR, "Invalid class URI in the input request", includedClass.getClassName(),
-                            null, INVALID_URI, null));
+                    addInvalidUriMessage(schema, includedClass.getClassName());
                     continue;
                 }
                 if (!isNotExcludedResource(includedClass.getClassName(), request.getExcludedNamespaces())) {
@@ -190,7 +189,8 @@ public class SchemaExtractor {
                                 break;
                             }
                         } else {
-                            schema.getMessages().add(new SchemaExtractorMessage(WARNING_HIGH, includedClass.getClassName(), query.name(), queryBuilder.getQueryString()));
+                            addExtractionMessage(schema, MESSAGE, query == FIND_INSTANCE_COUNT_FOR_CLASS_DISTINCT ? SchemaExtractorMessage.FunctionalityType.DISTINCT : SchemaExtractorMessage.FunctionalityType.COUNT,
+                                    includedClass.getClassName(), null, queryBuilder);
                         }
                     }
 
@@ -284,7 +284,11 @@ public class SchemaExtractor {
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             boolean foundClassWithInstanceCounts = true;
             if (queryResponse.hasErrors() && queryResponse.getResults().isEmpty()) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, "Error reading all classes with instance counts", null, null, query.name(), queryBuilder.getQueryString()));
+                if (query == FIND_CLASSES_WITH_INSTANCE_COUNT_DISTINCT) {
+                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DISTINCT, null, null, queryBuilder, "Error reading all classes with instance counts");
+                } else {
+                    addExtractionMessage(schema, WARNING, SchemaExtractorMessage.FunctionalityType.STRUCT, null, null, queryBuilder, "Reading classes with instance counts not successful");
+                }
                 foundClassWithInstanceCounts = false;
             } else {
                 List<SchemaClass> resultClasses = processClassesWithEndpointData(queryResponse.getResults(), request, classificationProperty, schema);
@@ -302,8 +306,9 @@ public class SchemaExtractor {
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, classificationProperty);
                 queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
                 if (queryResponse.hasErrors() && queryResponse.getResults().isEmpty()) {
-                    schema.getMessages().add(new SchemaExtractorMessage(ERROR, "Error reading all classes without instance counts", null, null,
-                            FIND_CLASSES.name(), queryBuilder.getQueryString()));
+                    addExtractionMessage(schema, ERROR, SchemaExtractorMessage.FunctionalityType.STRUCT,
+                            null, null, queryBuilder,
+                            "Reading classes without instance counts not successful");
                 } else {
                     int totalClasses = 0;
                     for (QueryResult queryResult : queryResponse.getResults()) {
@@ -313,8 +318,7 @@ public class SchemaExtractor {
                         }
                         if (!classNameObject.getIsLiteral() && !SchemaUtil.isValidURI(classNameObject.getValue())) {
                             log.error(request.getCorrelationId() + " - invalid class URI will not be processed - " + classNameObject.getValue());
-                            schema.getMessages().add(new SchemaExtractorMessage(ERROR, "Invalid class URI returned from the endpoint", classNameObject.getValue(),
-                                    null, INVALID_URI, null));
+                            addInvalidUriMessage(schema, classNameObject.getValue());
                             continue;
                         }
                         if (!isNotExcludedResource(classNameObject.getValue(), request.getExcludedNamespaces())) {
@@ -341,7 +345,8 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, classificationProperty);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors() && queryResponse.getResults().isEmpty()) {
-                schema.getMessages().add(new SchemaExtractorMessage(INFO, null, FIND_CLASSES_WITH_INSTANCE_COUNT_DISTINCT.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DISTINCT,
+                        null, null, queryBuilder);
                 foundClassWithInstanceCounts = false;
             } else {
                 for (QueryResult queryResult : queryResponse.getResults()) {
@@ -377,7 +382,9 @@ public class SchemaExtractor {
 
         // if cannot find all classes then use the classes found by statistics query
         if (queryResponse.hasErrors() && queryResponse.getResults().isEmpty()) {
-            schema.getMessages().add(new SchemaExtractorMessage(ERROR, null, FIND_CLASSES.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT,
+                    null, null, queryBuilder,
+                    "Cross-check reading classes without instance count not successful");
             log.info(request.getCorrelationId() + String.format(" - found total %d classes with classification property %s", classesCountFromStatisticsQuery, classificationProperty));
         } else {
             // combine results of both queries
@@ -400,8 +407,9 @@ public class SchemaExtractor {
                 }
             }
             if (classesFromSimpleQuery > 0) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, "Found " + classesFromSimpleQuery + " more classes than FIND_CLASSES_WITH_INSTANCE_COUNT",
-                        null, null, FIND_CLASSES.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT,
+                        null, null, queryBuilder,
+                        "Found " + classesFromSimpleQuery + " more classes than FIND_CLASSES_WITH_INSTANCE_COUNT");
                 log.info(request.getCorrelationId() + String.format(" - FIND_CLASSES found %d more classes than FIND_CLASSES_WITH_INSTANCE_COUNT for classification property %s", classesFromSimpleQuery, classificationProperty));
             }
             log.info(request.getCorrelationId() + String.format(" - found total %d classes with classification property %s", classesCountFromStatisticsQuery + classesFromSimpleQuery, classificationProperty));
@@ -422,7 +430,8 @@ public class SchemaExtractor {
                 return true;
             }
         } else {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING_HIGH, classNameObject.getValue(), query.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, MESSAGE, query == FIND_INSTANCE_COUNT_FOR_CLASS_DISTINCT ? SchemaExtractorMessage.FunctionalityType.DISTINCT : SchemaExtractorMessage.FunctionalityType.COUNT,
+                    classNameObject.getValue(), null, queryBuilder);
         }
         return false;
     }
@@ -439,7 +448,8 @@ public class SchemaExtractor {
                 clazz.setDistinctInstances(distinctCount);
             }
         } else {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING, clazz.getFullName(), FIND_INSTANCE_COUNT_FOR_CLASS_DISTINCT.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.DISTINCT,
+                    clazz.getFullName(), null, queryBuilder);
         }
     }
 
@@ -453,8 +463,7 @@ public class SchemaExtractor {
             }
             if (!classNameObject.getIsLiteral() && !SchemaUtil.isValidURI(classNameObject.getValue())) {
                 log.error(request.getCorrelationId() + " - invalid class URI will not be processed - " + classNameObject.getValue());
-                schema.getMessages().add(new SchemaExtractorMessage(ERROR, "Invalid class URI returned from the endpoint", classNameObject.getValue(),
-                        null, INVALID_URI, null));
+                addInvalidUriMessage(schema, classNameObject.getValue());
                 continue;
             }
             if (!isNotExcludedResource(classNameObject.getValue(), request.getExcludedNamespaces())) {
@@ -512,8 +521,7 @@ public class SchemaExtractor {
             for (SchemaExtractorRequestedPropertyDto includedProperty : request.getIncludedProperties()) {
                 if (!SchemaUtil.isValidURI(includedProperty.getPropertyName())) {
                     log.error(request.getCorrelationId() + " - invalid property URI will not be processed - " + includedProperty.getPropertyName());
-                    schema.getMessages().add(new SchemaExtractorMessage(ERROR, "Invalid property URI in the input request", includedProperty.getPropertyName(),
-                            null, INVALID_URI, null));
+                    addInvalidUriMessage(schema, includedProperty.getPropertyName());
                     continue;
                 }
                 if (!isNotExcludedResource(includedProperty.getPropertyName(), request.getExcludedNamespaces())) {
@@ -532,7 +540,7 @@ public class SchemaExtractor {
                             addProperty(includedProperty.getPropertyName(), instancesCountStr, properties, request);
                         }
                     } else {
-                        schema.getMessages().add(new SchemaExtractorMessage(ERROR, includedProperty.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+                        addPropertyTripleCountMessage(schema, includedProperty.getPropertyName(), query, queryBuilder);
                     }
                 }
             }
@@ -565,7 +573,8 @@ public class SchemaExtractor {
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
         boolean foundPropertiesWithTripleCounts = true;
         if (queryResponse.hasErrors() && queryResponse.getResults().isEmpty()) {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING, null, query.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, WARNING, SchemaExtractorMessage.FunctionalityType.STRUCT,
+                    null, null, queryBuilder);
             foundPropertiesWithTripleCounts = false;
         } else {
             properties.putAll(processPropertiesWithEndpointData(queryResponse.getResults(), request, schema));
@@ -581,7 +590,9 @@ public class SchemaExtractor {
             queryBuilder = new SparqlQueryBuilder(request.getQueries().get(FIND_PROPERTIES.name()), FIND_PROPERTIES);
             queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors() || queryResponse.getResults().isEmpty()) {
-                schema.getMessages().add(new SchemaExtractorMessage(ERROR, null, FIND_PROPERTIES.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, WARNING, SchemaExtractorMessage.FunctionalityType.STRUCT,
+                        null, null, queryBuilder,
+                        "Reading properties without triple counts not successful");
                 propertiesList = readPropertiesForClasses(request, schema);
             } else {
                 propertiesList = addPropertyNames(queryResponse.getResults(), request, schema);
@@ -606,7 +617,8 @@ public class SchemaExtractor {
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
         boolean foundPropertiesWithTripleCounts = true;
         if (queryResponse.hasErrors() && queryResponse.getResults().isEmpty()) {
-            schema.getMessages().add(new SchemaExtractorMessage(INFO, null, FIND_PROPERTIES_WITH_TRIPLE_COUNT_DISTINCT.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.DISTINCT,
+                    null, null, queryBuilder);
             foundPropertiesWithTripleCounts = false;
         } else {
             for (QueryResult queryResult : queryResponse.getResults()) {
@@ -639,7 +651,9 @@ public class SchemaExtractor {
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
         // if cannot find all properties then use the properties found by statistics query
         if (queryResponse.hasErrors() && queryResponse.getResults().isEmpty()) {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING, null, FIND_PROPERTIES.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT,
+                    null, null, queryBuilder,
+                    "Cross-check reading properties without triple count not successful");
         } else {
             // combine results of both queries
             int propertiesFromSimpleQuery = 0;
@@ -658,8 +672,9 @@ public class SchemaExtractor {
                 }
             }
             if (propertiesFromSimpleQuery > 0) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, "Found " + propertiesFromSimpleQuery + " more properties than FIND_PROPERTIES_WITH_TRIPLE_COUNT",
-                        null, null, FIND_PROPERTIES.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT,
+                        null, null, queryBuilder,
+                        "Found " + propertiesFromSimpleQuery + " more properties than FIND_PROPERTIES_WITH_TRIPLE_COUNT");
                 log.info(request.getCorrelationId() + String.format(" - FIND_PROPERTIES found %d more properties than FIND_PROPERTIES_WITH_TRIPLE_COUNT", propertiesFromSimpleQuery));
             }
         }
@@ -676,7 +691,9 @@ public class SchemaExtractor {
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
 
             if (queryResponse.hasErrors() || queryResponse.getResults().isEmpty()) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, clazz.getFullName(), FIND_PROPERTIES_FOR_CLASS.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, WARNING, SchemaExtractorMessage.FunctionalityType.STRUCT,
+                        clazz.getFullName(), null, queryBuilder,
+                        "Backup check for properties via classes failed at a class.");
                 for (Long limit : sampleLimits) {
                     queryBuilder = new SparqlQueryBuilder(request.getQueries().get(FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT.name()), FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT)
                             .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, clazz.getFullName(), clazz.getIsLiteral())
@@ -684,7 +701,9 @@ public class SchemaExtractor {
                             .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
                     queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
                     if (queryResponse.hasErrors() || queryResponse.getResults().isEmpty()) {
-                        schema.getMessages().add(new SchemaExtractorMessage(WARNING, clazz.getFullName(), FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT.name(), queryBuilder.getQueryString()));
+                        addExtractionMessage(schema, WARNING, SchemaExtractorMessage.FunctionalityType.STRUCT,
+                                clazz.getFullName(), null, queryBuilder,
+                                "Backup check for properties via classes failed at a slice for class.");
                         continue;
                     }
                     properties.addAll(addPropertyNames(queryResponse.getResults(), request, schema));
@@ -709,8 +728,7 @@ public class SchemaExtractor {
                     properties.add(propertyName);
                 }
             } else {
-                schema.getMessages().add(new SchemaExtractorMessage(ERROR, "Invalid property URI returned from the endpoint", propertyName,
-                        null, INVALID_URI, null));
+                addInvalidUriMessage(schema, propertyName);
             }
         }
         return properties;
@@ -730,7 +748,15 @@ public class SchemaExtractor {
             }
         } else {
             addProperty(propertyName, null, properties, request);
-            schema.getMessages().add(new SchemaExtractorMessage(ERROR, propertyName, FIND_TRIPLE_COUNT_FOR_PROPERTY.name(), queryBuilder.getQueryString()));
+            addPropertyTripleCountMessage(schema, propertyName, query, queryBuilder);
+        }
+    }
+
+    private void addPropertyTripleCountMessage(@Nonnull Schema schema, @Nonnull String propertyName, @Nonnull SchemaExtractorQueries query, @Nonnull SparqlQueryBuilder queryBuilder) {
+        if (query == FIND_TRIPLE_COUNT_FOR_PROPERTY_DISTINCT) {
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DISTINCT, propertyName, null, queryBuilder, "Distinct triple count for a property failed");
+        } else {
+            addExtractionMessage(schema, WARNING, SchemaExtractorMessage.FunctionalityType.COUNT, propertyName, null, queryBuilder, "Triple count for a property failed");
         }
     }
 
@@ -745,7 +771,8 @@ public class SchemaExtractor {
                 property.setDistinctTriples(distinctCount);
             }
         } else {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), FIND_TRIPLE_COUNT_FOR_PROPERTY_DISTINCT.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DISTINCT,
+                    property.getPropertyName(), null, queryBuilder);
         }
     }
 
@@ -757,8 +784,7 @@ public class SchemaExtractor {
             String propertyName = queryResult.getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_PROPERTY);
             if (!SchemaUtil.isValidURI(propertyName)) {
                 log.error(request.getCorrelationId() + " - invalid property URI will not be processed - " + propertyName);
-                schema.getMessages().add(new SchemaExtractorMessage(ERROR, "Invalid property URI returned from the endpoint", propertyName,
-                        null, INVALID_URI, null));
+                addInvalidUriMessage(schema, propertyName);
                 continue;
             }
             String instancesCountStr = queryResult.getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT);
@@ -959,7 +985,8 @@ public class SchemaExtractor {
             long objectTripleCount = SchemaUtil.getLongValueFromString(queryResponseForUrlCount.getResults().get(0).getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
             property.setObjectTripleCount(objectTripleCount);
         } else {
-            schema.getMessages().add(new SchemaExtractorMessage(INFO, property.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.COUNT,
+                    property.getPropertyName(), null, queryBuilder);
             queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_PROPERTY_URL_VALUES.name()), CHECK_PROPERTY_URL_VALUES)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse checkQueryResponseForUrlCount = sparqlEndpointProcessor.read(request, queryBuilder);
@@ -970,7 +997,9 @@ public class SchemaExtractor {
                     property.setObjectTripleCount(-1L);
                 }
             } else {
-                schema.getMessages().add(new SchemaExtractorMessage(ERROR, property.getPropertyName(), CHECK_PROPERTY_URL_VALUES.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_URL_LITERAL,
+                        property.getPropertyName(), null, queryBuilder,
+                        "Existence for non-literal objects for a property remains unknown.");
             }
         }
     }
@@ -987,7 +1016,8 @@ public class SchemaExtractor {
             long dataTripleCount = SchemaUtil.getLongValueFromString(queryResponseForLiteralCount.getResults().get(0).getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
             property.setDataTripleCount(dataTripleCount);
         } else {
-            schema.getMessages().add(new SchemaExtractorMessage(INFO, property.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.COUNT,
+                    property.getPropertyName(), null, queryBuilder);
             queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_PROPERTY_LITERAL_VALUES.name()), CHECK_PROPERTY_LITERAL_VALUES)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse checkQueryResponseForLiteralCount = sparqlEndpointProcessor.read(request, queryBuilder);
@@ -998,7 +1028,9 @@ public class SchemaExtractor {
                     property.setDataTripleCount(-1L);
                 }
             } else {
-                schema.getMessages().add(new SchemaExtractorMessage(ERROR, property.getPropertyName(), CHECK_PROPERTY_LITERAL_VALUES.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_URL_LITERAL,
+                        property.getPropertyName(), null, queryBuilder,
+                        "Existence for literal objects for a property remains unknown.");
             }
         }
     }
@@ -1041,13 +1073,15 @@ public class SchemaExtractor {
         // separate sets, as a class and a property can have the same IRI
         Set<String> reportedProperties = new HashSet<>();
         Set<String> reportedClasses = new HashSet<>();
+        // property name -> the property based query with an empty answer (named in the message about a property without classes)
+        Map<String, SchemaExtractorQueries> emptyClassQueries = new HashMap<>();
 
         // 1) property based check
-        directClassCheckForProperties(schema, properties, classesByClassification, classBlankInstances, reportedProperties, request, direction);
+        directClassCheckForProperties(schema, properties, classesByClassification, classBlankInstances, reportedProperties, emptyClassQueries, request, direction);
         Set<String> handledProperties = findHandledProperties(properties, classes, request, direction);
         if (handledProperties.size() == properties.size()) {
             classes.forEach(clazz -> setClassQuality(clazz, direction, QUALITY_OK));
-            publishClassPropertyLinks(schema, properties, classes, request, direction);
+            publishClassPropertyLinks(schema, properties, classes, emptyClassQueries, request, direction);
             return;
         }
 
@@ -1063,7 +1097,7 @@ public class SchemaExtractor {
         checkPropertiesByClass(schema, classes, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, request, direction);
         if (classes.stream().allMatch(clazz -> getClassQuality(clazz, direction) == QUALITY_OK)) {
             properties.values().forEach(property -> setPropertyQuality(property, direction, QUALITY_OK));
-            publishClassPropertyLinks(schema, properties, classes, request, direction);
+            publishClassPropertyLinks(schema, properties, classes, emptyClassQueries, request, direction);
             return;
         }
 
@@ -1081,36 +1115,38 @@ public class SchemaExtractor {
 
         // 5) quality marks
         setClassPropertyQualityMarks(properties, classes, classFailures, propertyFailures, direction);
-        publishClassPropertyLinks(schema, properties, classes, request, direction);
+        publishClassPropertyLinks(schema, properties, classes, emptyClassQueries, request, direction);
     }
 
     protected void directClassCheckForProperties(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
                                                  @Nonnull Map<String, Map<String, SchemaClass>> classesByClassification,
                                                  @Nonnull Map<SchemaClass, Boolean> classBlankInstances, @Nonnull Set<String> reportedProperties,
+                                                 @Nonnull Map<String, SchemaExtractorQueries> emptyClassQueries,
                                                  @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
         logClassPropertyProcedure(request, direction == LinkedClassType.SOURCE ? "directSourceClassCheckForProperties" : "directTargetClassCheckForProperties", null);
         int currentPropertyInd = 1;
         for (SchemaExtractorPropertyNodeInfo property : properties.values()) {
             log.info(request.getCorrelationId() + String.format(PROPERTY_PROCESSING, currentPropertyInd++, properties.size(), property.getPropertyName()));
-            directClassCheckForProperty(schema, property, classesByClassification, classBlankInstances, reportedProperties, request, direction);
+            directClassCheckForProperty(schema, property, classesByClassification, classBlankInstances, reportedProperties, emptyClassQueries, request, direction);
         }
     }
 
     protected void directClassCheckForProperty(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property,
                                                @Nonnull Map<String, Map<String, SchemaClass>> classesByClassification,
                                                @Nonnull Map<SchemaClass, Boolean> classBlankInstances, @Nonnull Set<String> reportedProperties,
+                                               @Nonnull Map<String, SchemaExtractorQueries> emptyClassQueries,
                                                @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
         logClassPropertyProcedure(request, direction == LinkedClassType.SOURCE ? "directSourceClassCheckForProperty" : "directTargetClassCheckForProperty",
                 property.getPropertyName());
 
         // a) classes with triple counts
-        Set<String> failedClassifications = readPropertyClasses(schema, property, classesByClassification, classesByClassification.keySet(), true, request, direction);
+        Set<String> failedClassifications = readPropertyClasses(schema, property, classesByClassification, classesByClassification.keySet(), true, emptyClassQueries, request, direction);
         if (failedClassifications.isEmpty()) {
             setPropertyQuality(property, direction, QUALITY_OK);
             return;
         }
         // b) classes without triple counts, for the classification properties where (a) failed
-        if (readPropertyClasses(schema, property, classesByClassification, failedClassifications, false, request, direction).isEmpty()) {
+        if (readPropertyClasses(schema, property, classesByClassification, failedClassifications, false, emptyClassQueries, request, direction).isEmpty()) {
             setPropertyQuality(property, direction, QUALITY_OK);
         }
 
@@ -1118,7 +1154,7 @@ public class SchemaExtractor {
         if (!isSmallEntity(getPropertyInstanceCount(property, direction)) || !hasNoBlankNodes(schema, property, request, direction)) {
             return;
         }
-        List<String> instances = readPropertyInstances(property, request, direction);
+        List<String> instances = readPropertyInstances(schema, property, request, direction);
         if (instances == null || instances.size() > SMALL_ENTITY_SIZE) {
             return;
         }
@@ -1132,7 +1168,7 @@ public class SchemaExtractor {
             SparqlQueryBuilder queryBuilder = buildPropertyClassesQuery(query, property, classificationProperty, classesByName, request);
             Map<String, Long> counts = new HashMap<>();
             Set<String> covered = executeInstanceBatches(schema, queryBuilder, instances, SPARQL_QUERY_BINDING_NAME_CLASS, classesByName.keySet(), counts,
-                    property.getPropertyName(), reportedProperties, request);
+                    property.getPropertyName(), reportedProperties, null, request);
             coveredInstances.retainAll(covered);
             counts.forEach((className, count) -> classCounts.put(classesByName.get(className), count));
         }
@@ -1151,7 +1187,8 @@ public class SchemaExtractor {
     @Nonnull
     protected Set<String> readPropertyClasses(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property,
                                               @Nonnull Map<String, Map<String, SchemaClass>> classesByClassification, @Nonnull Collection<String> classificationProperties,
-                                              boolean withCounts, @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
+                                              boolean withCounts, @Nonnull Map<String, SchemaExtractorQueries> emptyClassQueries,
+                                              @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
         SchemaExtractorQueries query;
         if (direction == LinkedClassType.SOURCE) {
             query = withCounts ? selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT, FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_DISTINCT)
@@ -1164,11 +1201,23 @@ public class SchemaExtractor {
         for (String classificationProperty : classificationProperties) {
             Map<String, SchemaClass> classesByName = classesByClassification.get(classificationProperty);
             SparqlQueryBuilder queryBuilder = buildPropertyClassesQuery(query, property, classificationProperty, classesByName, request);
-            Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_CLASS, classesByName.keySet(), withCounts);
+            QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+            Map<String, Long> counts = readGroupedCounts(queryResponse, SPARQL_QUERY_BINDING_NAME_CLASS, classesByName.keySet(), withCounts);
             if (counts == null) {
                 failedClassifications.add(classificationProperty);
-                addClassPropertyMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT, property.getPropertyName(), null, queryBuilder);
+                String side = direction == LinkedClassType.SOURCE ? "subject" : "object";
+                if (withCounts) {
+                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT, property.getPropertyName(), null, queryBuilder,
+                            "Direct " + side + " class retrieval for a property failed. Other methods to establish " + side + " classes for a property shall be tried.");
+                } else {
+                    addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT, property.getPropertyName(), null, queryBuilder,
+                            "Backup method for establishing " + side + " classes for a property without triple counts was not successful. Retrieval of " + side
+                                    + " classes by other methods is in progress.");
+                }
             } else {
+                if (queryResponse.getResults().isEmpty()) {
+                    emptyClassQueries.put(property.getPropertyName(), query);
+                }
                 counts.forEach((className, count) -> addClassPropertyLink(classesByName.get(className), property.getPropertyName(), count, null, true, false, direction));
             }
         }
@@ -1197,19 +1246,26 @@ public class SchemaExtractor {
             setClassQuality(clazz, direction, QUALITY_OK);
             return;
         }
-        addClassPropertyMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT, clazz.getFullName(), null, queryBuilder);
+        addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT, clazz.getFullName(), null, queryBuilder);
 
         // b) instance based check for a small class without blank node instances
         if (!isSmallEntity(getClassInstanceCount(clazz)) || !hasNoBlankInstances(schema, clazz, classBlankInstances, request)) {
             return;
         }
-        List<String> instances = readClassInstances(clazz, FIND_CLASS_INSTANCES, null, request);
+        queryBuilder = buildClassInstancesQuery(FIND_CLASS_INSTANCES, clazz, null, request);
+        List<String> instances = readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
+        if (instances == null) {
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, clazz.getFullName(), null, queryBuilder,
+                    "Small class enumeration not successful. The instance-based fallback can not be used.");
+        }
         if (instances == null || instances.size() > SMALL_ENTITY_SIZE) {
             return;
         }
         Map<String, Long> instanceCounts = new HashMap<>();
         Set<String> coveredInstances = executeInstanceBatches(schema, buildClassPropertiesQuery(selectInstancePropertiesQuery(request, direction), clazz, propertyValuesClause, request),
-                instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, instanceCounts, clazz.getFullName(), reportedClasses, request);
+                instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, instanceCounts, clazz.getFullName(), reportedClasses,
+                "Retrieval of instance " + (direction == LinkedClassType.SOURCE ? "(outgoing)" : "incoming") + " properties not successful. "
+                        + "Instance-based options for determining the properties of an instance collection may be limited.", request);
         boolean complete = coveredInstances.size() == instances.size();
         // the counts found from a part of the instances do not replace the counts found before
         instanceCounts.forEach((propertyName, count) -> addClassPropertyLink(clazz, propertyName, count, null, complete, !complete, direction));
@@ -1241,6 +1297,7 @@ public class SchemaExtractor {
         // a) increasing LIMITs (not above the class size) until the first failed query; each link keeps the count from its latest successful query
         Map<String, TripleCount> limitCounts = new HashMap<>();
         Long successfulLimit = null;
+        SchemaExtractorMessage firstLimitFailure = null;
         for (Long limit : classPropertyLimits) {
             if (classSize != null && limit > classSize) {
                 break;
@@ -1249,6 +1306,10 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
             Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, true);
             if (counts == null) {
+                // only a failure of the first LIMIT query is reported
+                if (successfulLimit == null) {
+                    firstLimitFailure = addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT, clazz.getFullName(), null, queryBuilder);
+                }
                 break;
             }
             counts.forEach((propertyName, count) -> limitCounts.put(propertyName, new TripleCount(count, limit)));
@@ -1269,13 +1330,17 @@ public class SchemaExtractor {
         }
         Map<String, Long> instanceCounts = new HashMap<>();
         Set<String> coveredInstances = executeInstanceBatches(schema, buildClassPropertiesQuery(selectInstancePropertiesQuery(request, direction), clazz, propertyValuesClause, request),
-                instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, instanceCounts, clazz.getFullName(), reportedClasses, request);
+                instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, instanceCounts, clazz.getFullName(), reportedClasses, null, request);
         // the counts are used if the sample is large enough (at least 500 instances or at least 50% of the class) and at least 50% of it is covered
         boolean enoughInstances = instances.size() >= 500 || (classSize != null && instances.size() * 2L >= classSize);
         boolean countsUsable = enoughInstances && coveredInstances.size() * 2L >= instances.size();
         Long countBase = countsUsable ? (long) coveredInstances.size() : null;
         instanceCounts.forEach((propertyName, count) -> addClassPropertyLink(clazz, propertyName, countsUsable ? count : null, countBase, false, true, direction));
         if (countsUsable) {
+            // the failed first LIMIT query is replaced by the sample
+            if (firstLimitFailure != null) {
+                firstLimitFailure.setMessageLevel(NOTE);
+            }
             setClassPropertyLimit(clazz, direction, countBase);
             raiseClassQuality(clazz, direction, QUALITY_LIMIT_BASED);
         }
@@ -1310,7 +1375,7 @@ public class SchemaExtractor {
                     if (queryResponse.hasErrors()) {
                         classFailures.merge(clazz, 1, Integer::sum);
                         propertyFailures.merge(property.getPropertyName(), 1, Integer::sum);
-                        addClassPropertyMessage(schema, WARNING, SchemaExtractorMessage.FunctionalityType.STRUCT, property.getPropertyName(), clazz.getFullName(), queryBuilder);
+                        addExtractionMessage(schema, WARNING, SchemaExtractorMessage.FunctionalityType.STRUCT, property.getPropertyName(), clazz.getFullName(), queryBuilder);
                         continue;
                     }
                     if (queryResponse.getResults().isEmpty()) {
@@ -1320,19 +1385,18 @@ public class SchemaExtractor {
                 }
                 if (link.getTripleCount() == null) {
                     // a), b) a missing count is always counted
-                    determineClassPropertyTripleCount(schema, clazz, property, WARNING, request, direction);
+                    determineClassPropertyTripleCount(schema, clazz, property, false, request, direction);
                 } else if (recountPartialCounts && link.isPartialCount()) {
                     // c) a count found from partial data is recounted if fineTuneTripleCounts is All or CPRels
-                    determineClassPropertyTripleCount(schema, clazz, property, MESSAGE, request, direction);
+                    determineClassPropertyTripleCount(schema, clazz, property, true, request, direction);
                 }
             }
         }
     }
 
-    // A successful count replaces the count found before and clears its count base
+    // A successful count replaces the count found before and clears its count base; after a failed recount the count found before is kept
     protected void determineClassPropertyTripleCount(@Nonnull Schema schema, @Nonnull SchemaClass clazz, @Nonnull SchemaExtractorPropertyNodeInfo property,
-                                                     @Nonnull SchemaExtractorMessage.MessageLevel failureLevel, @Nonnull SchemaExtractorRequestDto request,
-                                                     @Nonnull LinkedClassType direction) {
+                                                     boolean recount, @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
         SchemaExtractorQueries query = direction == LinkedClassType.SOURCE
                 ? selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_SOURCE_TRIPLE_COUNT, FIND_PROPERTY_SOURCE_TRIPLE_COUNT_DISTINCT)
                 : selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_TARGET_TRIPLE_COUNT, FIND_PROPERTY_TARGET_TRIPLE_COUNT_DISTINCT);
@@ -1343,7 +1407,9 @@ public class SchemaExtractor {
         if (count != null) {
             addClassPropertyLink(clazz, property.getPropertyName(), count, null, true, false, direction);
         } else {
-            addClassPropertyMessage(schema, failureLevel, SchemaExtractorMessage.FunctionalityType.COUNT, property.getPropertyName(), clazz.getFullName(), queryBuilder);
+            String side = direction == LinkedClassType.SOURCE ? "source" : "target";
+            addExtractionMessage(schema, recount ? MESSAGE : WARNING, SchemaExtractorMessage.FunctionalityType.COUNT, property.getPropertyName(), clazz.getFullName(), queryBuilder,
+                    recount ? "Query for exact property " + side + " triple count not successful. Using an estimate instead." : "Property " + side + " triple count unavailable");
         }
     }
 
@@ -1380,6 +1446,7 @@ public class SchemaExtractor {
 
     // Copies the class-property links to the property source (target) class lists
     protected void publishClassPropertyLinks(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties, @Nonnull List<SchemaClass> classes,
+                                             @Nonnull Map<String, SchemaExtractorQueries> emptyClassQueries,
                                              @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
         for (SchemaClass clazz : classes) {
             getClassPropertyLinks(clazz, direction).forEach((propertyName, link) -> {
@@ -1396,8 +1463,12 @@ public class SchemaExtractor {
         if (logNoClasses) {
             for (SchemaExtractorPropertyNodeInfo property : properties.values()) {
                 if (getPropertyQuality(property, direction) == QUALITY_OK && getPropertyLinkedClasses(property, direction).isEmpty()) {
+                    // the property based query with the empty answer, or a diagnostic name if the empty class set was found by other checks
+                    SchemaExtractorQueries emptyClassQuery = emptyClassQueries.get(property.getPropertyName());
+                    String queryName = emptyClassQuery != null ? emptyClassQuery.name()
+                            : (direction == LinkedClassType.SOURCE ? "No_Source_Class_For_Property" : "No_Target_Class_For_Property");
                     SchemaExtractorMessage message = new SchemaExtractorMessage(INFO, direction == LinkedClassType.SOURCE ? "No source class for a property" : "No target class for a property",
-                            property.getPropertyName(), null, null, null);
+                            property.getPropertyName(), null, queryName, null);
                     message.setFunctionalityType(SchemaExtractorMessage.FunctionalityType.STRUCT);
                     schema.getMessages().add(message);
                 }
@@ -1442,7 +1513,8 @@ public class SchemaExtractor {
     @Nonnull
     private Set<String> executeInstanceBatches(@Nonnull Schema schema, @Nonnull SparqlQueryBuilder queryBuilder, @Nonnull List<String> instances,
                                                @Nonnull String keyBinding, @Nonnull Set<String> acceptedKeys, @Nonnull Map<String, Long> counts,
-                                               @Nonnull String entity, @Nonnull Set<String> reportedEntities, @Nonnull SchemaExtractorRequestDto request) {
+                                               @Nonnull String entity, @Nonnull Set<String> reportedEntities, @Nullable String failureText,
+                                               @Nonnull SchemaExtractorRequestDto request) {
         Set<String> coveredInstances = new HashSet<>();
         if (instances.isEmpty()) {
             return coveredInstances;
@@ -1457,13 +1529,13 @@ public class SchemaExtractor {
         if (instances.size() == 1) {
             // only the first failed single instance query of the property (class) is reported, failed multi-instance queries are not reported
             if (reportedEntities.add(entity)) {
-                addClassPropertyMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT, entity, null, queryBuilder);
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, entity, null, queryBuilder, failureText);
             }
             return coveredInstances;
         }
         int partSize = instances.size() > 100 ? 100 : (instances.size() > 10 ? 10 : 1);
         for (List<String> part : Lists.partition(instances, partSize)) {
-            coveredInstances.addAll(executeInstanceBatches(schema, queryBuilder, part, keyBinding, acceptedKeys, counts, entity, reportedEntities, request));
+            coveredInstances.addAll(executeInstanceBatches(schema, queryBuilder, part, keyBinding, acceptedKeys, counts, entity, reportedEntities, failureText, request));
         }
         return coveredInstances;
     }
@@ -1575,22 +1647,28 @@ public class SchemaExtractor {
     }
 
     @Nullable
-    protected List<String> readPropertyInstances(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
+    protected List<String> readPropertyInstances(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request,
+                                                 @Nonnull LinkedClassType direction) {
         SchemaExtractorQueries query = direction == LinkedClassType.SOURCE ? FIND_PROPERTY_SUBJECTS_INSTANCES : FIND_PROPERTY_OBJECTS_INSTANCES;
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
-        return readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
+        List<String> instances = readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
+        if (instances == null) {
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, property.getPropertyName(), null, queryBuilder,
+                    "Property " + (direction == LinkedClassType.SOURCE ? "subjects" : "objects") + " enumeration not successful. The instance-based fallback can not be used.");
+        }
+        return instances;
     }
 
-    @Nullable
-    protected List<String> readClassInstances(@Nonnull SchemaClass clazz, @Nonnull SchemaExtractorQueries query, @Nullable Long limit, @Nonnull SchemaExtractorRequestDto request) {
+    @Nonnull
+    private SparqlQueryBuilder buildClassInstancesQuery(@Nonnull SchemaExtractorQueries query, @Nonnull SchemaClass clazz, @Nullable Long limit, @Nonnull SchemaExtractorRequestDto request) {
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, clazz.getClassificationProperty())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_FULL, clazz.getFullName(), clazz.getIsLiteral());
         if (limit != null) {
             queryBuilder.withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
         }
-        return readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
+        return queryBuilder;
     }
 
     // Up to 1000 non-blank class instances. If the class may have blank node instances, FILTER(isIRI) is used first; if this fails,
@@ -1599,16 +1677,25 @@ public class SchemaExtractor {
     protected List<String> readClassInstanceSample(@Nonnull Schema schema, @Nonnull SchemaClass clazz, @Nonnull Map<SchemaClass, Boolean> classBlankInstances,
                                                    @Nonnull SchemaExtractorRequestDto request) {
         Long classSize = getClassInstanceCount(clazz);
+        SparqlQueryBuilder queryBuilder;
         List<String> instances;
         if (isFalse(getKnownBlankInstances(schema, clazz, classBlankInstances))) {
-            instances = isSmallEntity(classSize) ? readClassInstances(clazz, FIND_CLASS_INSTANCES, null, request)
-                    : readClassInstances(clazz, FIND_CLASS_INSTANCES_WITH_LIMIT, (long) SMALL_ENTITY_SIZE, request);
+            queryBuilder = isSmallEntity(classSize) ? buildClassInstancesQuery(FIND_CLASS_INSTANCES, clazz, null, request)
+                    : buildClassInstancesQuery(FIND_CLASS_INSTANCES_WITH_LIMIT, clazz, (long) SMALL_ENTITY_SIZE, request);
+            instances = readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
         } else {
-            instances = readClassInstances(clazz, FIND_CLASS_IRI_INSTANCES_WITH_LIMIT, (long) SMALL_ENTITY_SIZE, request);
+            queryBuilder = buildClassInstancesQuery(FIND_CLASS_IRI_INSTANCES_WITH_LIMIT, clazz, (long) SMALL_ENTITY_SIZE, request);
+            instances = readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
             if (instances == null) {
-                instances = (classSize != null && classSize < 2000) ? readClassInstances(clazz, FIND_CLASS_INSTANCES, null, request)
-                        : readClassInstances(clazz, FIND_CLASS_INSTANCES_WITH_LIMIT, 2000L, request);
+                queryBuilder = (classSize != null && classSize < 2000) ? buildClassInstancesQuery(FIND_CLASS_INSTANCES, clazz, null, request)
+                        : buildClassInstancesQuery(FIND_CLASS_INSTANCES_WITH_LIMIT, clazz, 2000L, request);
+                instances = readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
             }
+        }
+        // only the failure of the last attempt is reported
+        if (instances == null) {
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, clazz.getFullName(), null, queryBuilder,
+                    "Class sample enumeration not successful. The instance-based fallback can not be used.");
         }
         return instances != null && instances.size() > SMALL_ENTITY_SIZE ? new ArrayList<>(instances.subList(0, SMALL_ENTITY_SIZE)) : instances;
     }
@@ -1684,10 +1771,23 @@ public class SchemaExtractor {
                 : selectQuery(request.getExactCountCalculations(), FIND_INSTANCE_INCOMING_PROPERTIES, FIND_INSTANCE_INCOMING_PROPERTIES_DISTINCT);
     }
 
-    private void addClassPropertyMessage(@Nonnull Schema schema, @Nonnull SchemaExtractorMessage.MessageLevel level, @Nonnull SchemaExtractorMessage.FunctionalityType type,
-                                         @Nonnull String entity, @Nullable String relatedEntity, @Nonnull SparqlQueryBuilder queryBuilder) {
-        SchemaExtractorMessage message = new SchemaExtractorMessage(level, null, entity, relatedEntity, queryBuilder.getQueryName(), queryBuilder.getQueryString());
+    private SchemaExtractorMessage addExtractionMessage(@Nonnull Schema schema, @Nonnull SchemaExtractorMessage.MessageLevel level, @Nonnull SchemaExtractorMessage.FunctionalityType type,
+                                                        @Nullable String entity, @Nullable String relatedEntity, @Nonnull SparqlQueryBuilder queryBuilder) {
+        return addExtractionMessage(schema, level, type, entity, relatedEntity, queryBuilder, null);
+    }
+
+    // Adds a message about the query to the schema; the message is returned, as its level can be lowered when a backup succeeds
+    private SchemaExtractorMessage addExtractionMessage(@Nonnull Schema schema, @Nonnull SchemaExtractorMessage.MessageLevel level, @Nonnull SchemaExtractorMessage.FunctionalityType type,
+                                                        @Nullable String entity, @Nullable String relatedEntity, @Nonnull SparqlQueryBuilder queryBuilder, @Nullable String text) {
+        SchemaExtractorMessage message = new SchemaExtractorMessage(level, text, entity, relatedEntity, queryBuilder.getQueryName(), queryBuilder.getQueryString());
         message.setFunctionalityType(type);
+        schema.getMessages().add(message);
+        return message;
+    }
+
+    private void addInvalidUriMessage(@Nonnull Schema schema, @Nullable String entity) {
+        SchemaExtractorMessage message = new SchemaExtractorMessage(WARNING, "Invalid URI", entity, null, INVALID_URI, null);
+        message.setFunctionalityType(SchemaExtractorMessage.FunctionalityType.INVALID_URI);
         schema.getMessages().add(message);
     }
 
@@ -1790,7 +1890,8 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(INFO, property.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT_URL_LITERAL,
+                        property.getPropertyName(), null, queryBuilder);
                 continue;
             }
             if (!queryResponse.getResults().isEmpty()) {
@@ -1833,7 +1934,8 @@ public class SchemaExtractor {
                     Long objectTripleCountForSource = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
                     sourceClass.setObjectTripleCount(objectTripleCountForSource);
                 } else {
-                    schema.getMessages().add(new SchemaExtractorMessage(INFO, property.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+                    addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT_URL_LITERAL,
+                            property.getPropertyName(), null, queryBuilder);
                     queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_PROPERTY_URL_VALUES_FOR_SOURCE.name()), CHECK_PROPERTY_URL_VALUES_FOR_SOURCE)
                             .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, sourceClass.getClassName(), sourceClass.getIsLiteral())
                             .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, sourceClass.getClassificationProperty())
@@ -1844,7 +1946,8 @@ public class SchemaExtractor {
                             sourceClass.setObjectTripleCount(0L);
                         }
                     } else {
-                        schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), CHECK_PROPERTY_URL_VALUES_FOR_SOURCE.name(), queryBuilder.getQueryString()));
+                        addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_URL_LITERAL,
+                                property.getPropertyName(), null, queryBuilder);
                     }
                 }
             }
@@ -1860,7 +1963,8 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(INFO, property.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT_URL_LITERAL,
+                        property.getPropertyName(), null, queryBuilder);
                 continue;
             }
             if (!queryResponse.getResults().isEmpty()) {
@@ -1903,7 +2007,8 @@ public class SchemaExtractor {
                     Long dataTripleCountForSource = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
                     sourceClass.setDataTripleCount(dataTripleCountForSource);
                 } else {
-                    schema.getMessages().add(new SchemaExtractorMessage(INFO, property.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+                    addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT_URL_LITERAL,
+                            property.getPropertyName(), null, queryBuilder);
                     queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_PROPERTY_LITERAL_VALUES_FOR_SOURCE.name()), CHECK_PROPERTY_LITERAL_VALUES_FOR_SOURCE)
                             .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, sourceClass.getClassName(), sourceClass.getIsLiteral())
                             .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, sourceClass.getClassificationProperty())
@@ -1914,7 +2019,8 @@ public class SchemaExtractor {
                             sourceClass.setDataTripleCount(0L);
                         }
                     } else {
-                        schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), CHECK_PROPERTY_LITERAL_VALUES_FOR_SOURCE.name(), queryBuilder.getQueryString()));
+                        addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_URL_LITERAL,
+                                property.getPropertyName(), null, queryBuilder);
                     }
                 }
             }
@@ -1948,7 +2054,8 @@ public class SchemaExtractor {
                     }
                 }
                 if (queryResponse.hasErrors()) {
-                    schema.getMessages().add(new SchemaExtractorMessage(INFO, property.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+                    addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT_PAIRS,
+                            property.getPropertyName(), null, queryBuilder);
                 }
             }
         }
@@ -1980,7 +2087,8 @@ public class SchemaExtractor {
                         }
                     } else {
                         // endpoint was not able to return class pairs with direct query, so trying to match each source and target class combination
-                        schema.getMessages().add(new SchemaExtractorMessage(INFO, property.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+                        addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT_PAIRS,
+                                property.getPropertyName(), null, queryBuilder);
                         log.info(request.getCorrelationId() + " - determinePropertySourceTargetPairsForEachSourceAndTargetCombination [" + property.getPropertyName() + "]");
                         property.getTargetClasses().forEach(targetClass -> {
                             SchemaExtractorQueries pairQuery = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_SOURCE_TARGET_PAIRS_FOR_SPECIFIC_CLASSES, FIND_PROPERTY_SOURCE_TARGET_PAIRS_FOR_SPECIFIC_CLASSES_DISTINCT);
@@ -2009,13 +2117,15 @@ public class SchemaExtractor {
                                 QueryResponse checkQueryResponse = sparqlEndpointProcessor.read(request, checkQueryBuilder);
                                 // if the relation is found then create source-target pair but without the triple count
                                 if (!checkQueryResponse.getResults().isEmpty() && checkQueryResponse.getResults().get(0) != null) {
-                                    schema.getMessages().add(new SchemaExtractorMessage(WARNING, "Count information not available for property source and target pair",
-                                            property.getPropertyName(), null, checkQuery.name(), checkQueryBuilder.getQueryString()));
+                                    addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_PAIRS,
+                                            property.getPropertyName(), null, checkQueryBuilder,
+                                            "Count information not available for property source and target pair");
                                     property.getSourceAndTargetPairs().add(new SchemaExtractorSourceTargetInfo(
                                             sourceClass.getClassName(), targetClass.getClassName(), null, sourceClass.getClassificationProperty(), targetClass.getClassificationProperty()));
                                 } else if (checkQueryResponse.hasErrors()) {
-                                    schema.getMessages().add(new SchemaExtractorMessage(WARNING, "Property source and target pair can not be checked. Source and target pair possibility is assumed for property.",
-                                            property.getPropertyName(), null, checkQuery.name(), checkQueryBuilder.getQueryString()));
+                                    addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_PAIRS,
+                                            property.getPropertyName(), null, checkQueryBuilder,
+                                            "Property source and target pair can not be checked. Source and target pair possibility is assumed for property.");
                                     SchemaExtractorSourceTargetInfo assumedPair = new SchemaExtractorSourceTargetInfo(
                                             sourceClass.getClassName(), targetClass.getClassName(), null, sourceClass.getClassificationProperty(), targetClass.getClassificationProperty());
                                     assumedPair.setIsAssumed(true);
@@ -2059,7 +2169,8 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, classificationProperty);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(INFO, null, COUNT_BLANK_INSTANCES_FOR_CLASSES.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.BLANKS,
+                        null, null, queryBuilder);
                 classificationPropertiesWithError.add(classificationProperty);
             } else {
                 schema.getClasses().stream()
@@ -2102,7 +2213,8 @@ public class SchemaExtractor {
                         clazz.setBlankNodeCount(0L);
                     }
                 } else {
-                    schema.getMessages().add(new SchemaExtractorMessage(WARNING, clazz.getFullName(), COUNT_BLANK_INSTANCES_FOR_CLASS.name(), queryBuilder.getQueryString()));
+                    addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.BLANKS,
+                            clazz.getFullName(), null, queryBuilder);
                 }
             }
         }
@@ -2132,7 +2244,8 @@ public class SchemaExtractor {
                 }
             }
         } else if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(INFO, null, COUNT_SOURCE_BLANK_VALUES_FOR_PROPERTIES.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.BLANKS,
+                    null, null, queryBuilder);
         }
         return blankNodeMap;
     }
@@ -2161,7 +2274,8 @@ public class SchemaExtractor {
                 }
             }
         } else if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(INFO, null, COUNT_TARGET_BLANK_VALUES_FOR_PROPERTIES.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.BLANKS,
+                    null, null, queryBuilder);
         }
         return blankNodeMap;
     }
@@ -2180,7 +2294,8 @@ public class SchemaExtractor {
                 property.setBlankNodeSubjects(0L);
             }
         } else if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), COUNT_SOURCE_BLANK_VALUES_FOR_PROPERTY.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.BLANKS,
+                    property.getPropertyName(), null, queryBuilder);
         }
     }
 
@@ -2198,7 +2313,8 @@ public class SchemaExtractor {
                 property.setBlankNodeObjects(0L);
             }
         } else if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), COUNT_TARGET_BLANK_VALUES_FOR_PROPERTY.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.BLANKS,
+                    property.getPropertyName(), null, queryBuilder);
         }
     }
 
@@ -2217,7 +2333,8 @@ public class SchemaExtractor {
                 }
             }
         } else if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(INFO, null, COUNT_DISTINCT_SUBJECTS_FOR_PROPERTIES.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.DISTINCT,
+                    null, null, queryBuilder);
         }
         return subjectsMap;
     }
@@ -2237,7 +2354,8 @@ public class SchemaExtractor {
                 }
             }
         } else if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(INFO, null, COUNT_DISTINCT_OBJECTS_FOR_PROPERTIES.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.DISTINCT,
+                    null, null, queryBuilder);
         }
         return objectsMap;
     }
@@ -2252,7 +2370,8 @@ public class SchemaExtractor {
             long distinctSubjectsCount = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
             property.setDistinctSubjectsCount(distinctSubjectsCount);
         } else if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), COUNT_DISTINCT_SUBJECTS_FOR_PROPERTY.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.DISTINCT,
+                    property.getPropertyName(), null, queryBuilder);
         }
     }
 
@@ -2266,7 +2385,8 @@ public class SchemaExtractor {
             long distinctObjectsCount = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
             property.setDistinctObjectsCount(distinctObjectsCount);
         } else if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), COUNT_DISTINCT_OBJECTS_FOR_PROPERTY.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.DISTINCT,
+                    property.getPropertyName(), null, queryBuilder);
         }
     }
 
@@ -2281,7 +2401,8 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(INFO, property.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.DISTINCT,
+                        property.getPropertyName(), null, queryBuilder);
                 continue;
             }
             if (!queryResponse.getResults().isEmpty()) {
@@ -2322,7 +2443,8 @@ public class SchemaExtractor {
                 long distinctSubjectsCount = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
                 sourceClass.setDistinctSubjectsCount(distinctSubjectsCount);
             } else if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), COUNT_DISTINCT_SUBJECTS_FOR_PROPERTY_SOURCE.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.DISTINCT,
+                        property.getPropertyName(), null, queryBuilder);
             }
         });
     }
@@ -2338,7 +2460,8 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(INFO, property.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.DISTINCT,
+                        property.getPropertyName(), null, queryBuilder);
                 continue;
             }
             if (!queryResponse.getResults().isEmpty()) {
@@ -2379,7 +2502,8 @@ public class SchemaExtractor {
                 long distinctObjectsCount = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
                 targetClass.setDistinctObjectsCount(distinctObjectsCount);
             } else if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), COUNT_DISTINCT_OBJECTS_FOR_PROPERTY_TARGET.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.DISTINCT,
+                        property.getPropertyName(), null, queryBuilder);
             }
         });
     }
@@ -2401,7 +2525,8 @@ public class SchemaExtractor {
                     property.setIsClosedDomain(Boolean.FALSE);
                     break;
                 } else if (queryResponse.hasErrors()) {
-                    schema.getMessages().add(new SchemaExtractorMessage(WARNING_LOW, property.getPropertyName(), FIND_CLOSED_DOMAIN_FOR_PROPERTY.name(), queryBuilder.getQueryString()));
+                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CLOSED_SOURCE_TARGET,
+                            property.getPropertyName(), null, queryBuilder);
                     if (queryResponse.getExecutionTime() > 45) {
                         property.setClosedSourceAssertedSize(-1);
                     }
@@ -2427,7 +2552,8 @@ public class SchemaExtractor {
                     property.setIsClosedRange(Boolean.FALSE);
                     break;
                 } else if (queryResponse.hasErrors()) {
-                    schema.getMessages().add(new SchemaExtractorMessage(WARNING_LOW, property.getPropertyName(), FIND_CLOSED_RANGE_FOR_PROPERTY.name(), queryBuilder.getQueryString()));
+                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CLOSED_SOURCE_TARGET,
+                            property.getPropertyName(), null, queryBuilder);
                     if (queryResponse.getExecutionTime() > 45) {
                         property.setClosedTargetAssertedSize(-1);
                     }
@@ -2456,7 +2582,8 @@ public class SchemaExtractor {
                         sourceClass.setIsClosedRange(Boolean.FALSE);
                         break;
                     } else if (queryResponse.hasErrors()) {
-                        schema.getMessages().add(new SchemaExtractorMessage(WARNING_LOW, property.getPropertyName(), FIND_CLOSED_RANGE_FOR_PROPERTY_AND_CLASS.name(), queryBuilder.getQueryString()));
+                        addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CLOSED_SOURCE_TARGET,
+                                property.getPropertyName(), null, queryBuilder);
                         if (queryResponse.getExecutionTime() > 45) {
                             sourceClass.setClosedTargetAssertedSize(-1);
                         }
@@ -2486,7 +2613,8 @@ public class SchemaExtractor {
                         targetClass.setIsClosedDomain(Boolean.FALSE);
                         break;
                     } else if (queryResponse.hasErrors()) {
-                        schema.getMessages().add(new SchemaExtractorMessage(WARNING_LOW, property.getPropertyName(), FIND_CLOSED_DOMAIN_FOR_PROPERTY_AND_CLASS.name(), queryBuilder.getQueryString()));
+                        addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CLOSED_SOURCE_TARGET,
+                                property.getPropertyName(), null, queryBuilder);
                         if (queryResponse.getExecutionTime() > 45) {
                             targetClass.setClosedSourceAssertedSize(-1);
                         }
@@ -2517,7 +2645,8 @@ public class SchemaExtractor {
         }
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
         if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DATATYPE,
+                    property.getPropertyName(), null, queryBuilder);
         }
         boolean hasEmptyDataType = false;
         for (QueryResult queryResult : queryResponse.getResults()) {
@@ -2544,7 +2673,8 @@ public class SchemaExtractor {
             }
             queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DATATYPE,
+                        property.getPropertyName(), null, queryBuilder);
             }
             if (!queryResponse.getResults().isEmpty()) {
                 Long tripleCount = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
@@ -2584,7 +2714,8 @@ public class SchemaExtractor {
             }
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DATATYPE,
+                        property.getPropertyName(), null, queryBuilder);
             }
             boolean hasEmptyDataType = false;
             for (QueryResult queryResult : queryResponse.getResults()) {
@@ -2619,7 +2750,8 @@ public class SchemaExtractor {
                         sourceClass.getDataTypes().add(new SchemaExtractorDataTypeInfo(DATA_TYPE_RDF_LANG_STRING, tripleCount, finalTripleCountBase));
                     }
                 } else if (queryResponse.hasErrors()) {
-                    schema.getMessages().add(new SchemaExtractorMessage(WARNING, property.getPropertyName(), query.name(), queryBuilder.getQueryString()));
+                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DATATYPE,
+                            property.getPropertyName(), null, queryBuilder);
                 }
             }
         });
@@ -2703,7 +2835,7 @@ public class SchemaExtractor {
             relatedProperties.addAll(links.values());
             return QUALITY_OK;
         }
-        addClassPropertyMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT, property.getPropertyName(), null, queryBuilder);
+        addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_PP, property.getPropertyName(), null, queryBuilder);
 
         int quality = 0;
         // only the first failed single instance query of the reference property and relation type is reported
@@ -2714,8 +2846,11 @@ public class SchemaExtractor {
 
         // b) instance based check for a small population without blank nodes
         if (isSmallEntity(populationSize) && noBlankNodes) {
-            List<String> instances = readPropertyRelationInstances(property, linkType, false, null, request);
-            if (instances != null) {
+            queryBuilder = buildPropertyRelationInstancesQuery(property, linkType, false, null, request);
+            List<String> instances = readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
+            if (instances == null) {
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, property.getPropertyName(), null, queryBuilder);
+            } else {
                 Map<String, Long> instanceCounts = new LinkedHashMap<>();
                 Set<String> coveredInstances = executePropertyRelationInstanceBatches(schema, properties, otherProperties, property, instances, instanceCounts,
                         reportedProperties, request, linkType);
@@ -2728,14 +2863,13 @@ public class SchemaExtractor {
             }
         }
 
-        Long largestLimit = null;
         if (quality != QUALITY_OK) {
             // c) LIMIT queries; d) if no LIMIT query succeeded, an instance sample
-            largestLimit = checkPropertyRelationsWithLimits(properties, otherProperties, property, links, populationSize, queryWithLimit, request, linkType);
-            if (largestLimit != null) {
+            SchemaExtractorMessage firstLimitFailure = checkPropertyRelationsWithLimits(schema, properties, otherProperties, property, links, populationSize, queryWithLimit, request, linkType);
+            if (getPropertyRelationLimit(property, linkType) != null) {
                 quality = Math.max(quality, QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED);
             } else {
-                List<String> instances = readPropertyRelationInstanceSample(property, populationSize, noBlankNodes, request, linkType);
+                List<String> instances = readPropertyRelationInstanceSample(schema, property, populationSize, noBlankNodes, request, linkType);
                 if (instances != null && !instances.isEmpty()) {
                     Map<String, Long> instanceCounts = new LinkedHashMap<>();
                     Set<String> coveredInstances = executePropertyRelationInstanceBatches(schema, properties, otherProperties, property, instances, instanceCounts,
@@ -2747,11 +2881,14 @@ public class SchemaExtractor {
                     instanceCounts.forEach((propertyName, count) -> addPropertyRelationLink(links, propertyName, count, countBase, countsUsable, linkType));
                     if (countsUsable) {
                         quality = Math.max(quality, QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED);
+                        // the failed first LIMIT query is replaced by the sample
+                        if (firstLimitFailure != null) {
+                            firstLimitFailure.setMessageLevel(NOTE);
+                        }
                     }
                 }
             }
         }
-        setPropertyRelationLimit(property, linkType, largestLimit);
         relatedProperties.clear();
         relatedProperties.addAll(links.values());
         return quality;
@@ -2767,12 +2904,16 @@ public class SchemaExtractor {
     }
 
     // Increasing LIMIT queries on the reference population, until the first failure and not above the population size. Every found pair is kept;
-    // a new pair gets the count and count base of the last successful query that found it. Returns the largest successful limit.
+    // a new pair gets the count and count base of the last successful query that found it. The largest successful limit is set for the property.
+    // Only a failure of the first LIMIT query is reported, its message is returned.
     @Nullable
-    private Long checkPropertyRelationsWithLimits(@Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties, @Nonnull Set<String> otherProperties,
-                                                  @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull Map<String, SchemaExtractorPropertyRelatedPropertyInfo> links,
-                                                  @Nullable Long populationSize, @Nonnull SchemaExtractorQueries queryWithLimit, @Nonnull SchemaExtractorRequestDto request,
-                                                  @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+    private SchemaExtractorMessage checkPropertyRelationsWithLimits(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
+                                                                    @Nonnull Set<String> otherProperties, @Nonnull SchemaExtractorPropertyNodeInfo property,
+                                                                    @Nonnull Map<String, SchemaExtractorPropertyRelatedPropertyInfo> links,
+                                                                    @Nullable Long populationSize, @Nonnull SchemaExtractorQueries queryWithLimit,
+                                                                    @Nonnull SchemaExtractorRequestDto request,
+                                                                    @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        SchemaExtractorMessage firstLimitFailure = null;
         Long largestLimit = null;
         Map<String, TripleCount> limitCounts = new LinkedHashMap<>();
         for (Long limit : classPropertyLimits) {
@@ -2784,13 +2925,17 @@ public class SchemaExtractor {
             updateValueClause(request, properties, queryBuilder);
             Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY_OTHER, otherProperties, true);
             if (counts == null) {
+                if (largestLimit == null) {
+                    firstLimitFailure = addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_PP, property.getPropertyName(), null, queryBuilder);
+                }
                 break;
             }
             counts.forEach((propertyName, count) -> limitCounts.put(propertyName, new TripleCount(count, limit)));
             largestLimit = limit;
         }
         limitCounts.forEach((propertyName, count) -> addPropertyRelationLink(links, propertyName, count.getTripleCount(), count.getTripleCountBase(), true, linkType));
-        return largestLimit;
+        setPropertyRelationLimit(property, linkType, largestLimit);
+        return firstLimitFailure;
     }
 
     /**
@@ -2877,7 +3022,7 @@ public class SchemaExtractor {
                         if (symmetric && property != otherProperty) {
                             unresolvedPairs.merge(otherProperty.getPropertyName(), 1, Integer::sum);
                         }
-                        addClassPropertyMessage(schema, WARNING, SchemaExtractorMessage.FunctionalityType.STRUCT, property.getPropertyName(), otherProperty.getPropertyName(), queryBuilder);
+                        addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_PP, property.getPropertyName(), otherProperty.getPropertyName(), queryBuilder);
                         continue;
                     }
                     outsideResolved.add(property.getPropertyName());
@@ -2930,20 +3075,25 @@ public class SchemaExtractor {
             reverseQueryBuilder = buildPropertyRelationPairQuery(countQuery, otherProperty, property, linkType, request);
             reverseCount = readPropertyRelationPairCount(reverseQueryBuilder, request);
         }
+        String relation = linkType == SchemaExtractorPropertyRelatedPropertyInfo.LinkType.follower ? "follower" : linkType + " property";
+        boolean nonLiteral = queryBuilder.getQueryName().endsWith("_NONLITERAL");
+        String estimateText = "Query for exact property " + relation + " triple count" + (nonLiteral ? " (with non-literal filter)" : "")
+                + " not successful. Using an estimate instead (from the reverse direction).";
+        String unavailableText = "Property " + relation + " triple count unavailable" + (nonLiteral ? " (via a query with non-literal filter)" : "");
         if (count != null) {
             link.setTripleCount(count);
             link.setTripleCountBase(null);
         } else {
-            addClassPropertyMessage(schema, reverseCount == null ? MESSAGE : NOTE, SchemaExtractorMessage.FunctionalityType.COUNT,
-                    property.getPropertyName(), otherProperty.getPropertyName(), queryBuilder);
+            addExtractionMessage(schema, reverseCount == null ? MESSAGE : NOTE, SchemaExtractorMessage.FunctionalityType.COUNT,
+                    property.getPropertyName(), otherProperty.getPropertyName(), queryBuilder, reverseCount == null ? unavailableText : estimateText);
         }
         if (reverseLink != null) {
             if (reverseCount != null) {
                 reverseLink.setTripleCount(reverseCount);
                 reverseLink.setTripleCountBase(null);
             } else {
-                addClassPropertyMessage(schema, count == null ? MESSAGE : NOTE, SchemaExtractorMessage.FunctionalityType.COUNT,
-                        otherProperty.getPropertyName(), property.getPropertyName(), reverseQueryBuilder);
+                addExtractionMessage(schema, count == null ? MESSAGE : NOTE, SchemaExtractorMessage.FunctionalityType.COUNT,
+                        otherProperty.getPropertyName(), property.getPropertyName(), reverseQueryBuilder, count == null ? unavailableText : estimateText);
             }
         }
     }
@@ -2970,44 +3120,46 @@ public class SchemaExtractor {
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_VALUES, request.getIncludedProperties().isEmpty()
                         ? StringUtils.EMPTY : buildValuesClause(properties.keySet(), SPARQL_QUERY_BINDING_NAME_PROPERTY));
-        int firstNewMessage = schema.getMessages().size();
-        Set<String> coveredInstances = executeInstanceBatches(schema, queryBuilder, instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, otherProperties, instanceCounts,
-                property.getPropertyName(), reportedProperties, request);
-        for (int i = firstNewMessage; i < schema.getMessages().size(); i++) {
-            schema.getMessages().get(i).setMessage("Property relation instance check: " + linkType);
-        }
-        return coveredInstances;
+        return executeInstanceBatches(schema, queryBuilder, instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, otherProperties, instanceCounts,
+                property.getPropertyName(), reportedProperties, "Property relation instance check: " + linkType, request);
     }
 
     // The instances of the reference population: the subjects (outgoing) or the objects (incoming, followers) of P; the literal objects are excluded
     // (by the query, unless P has no literal objects, and when reading); iriOnly also excludes the blank nodes in the query
-    @Nullable
-    private List<String> readPropertyRelationInstances(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType,
-                                                       boolean iriOnly, @Nullable Long limit, @Nonnull SchemaExtractorRequestDto request) {
+    @Nonnull
+    private SparqlQueryBuilder buildPropertyRelationInstancesQuery(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType,
+                                                                   boolean iriOnly, @Nullable Long limit, @Nonnull SchemaExtractorRequestDto request) {
         SchemaExtractorQueries query = linkType == SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing
                 ? FIND_PROPERTY_SUBJECTS_INSTANCES_FOR_RELATIONS : FIND_PROPERTY_OBJECTS_INSTANCES_FOR_RELATIONS;
-        SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
+        return new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_OBJECT_FILTER, iriOnly ? StringUtils.EMPTY : getPropertyRelationObjectFilter(property, linkType))
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_INSTANCE_FILTER, iriOnly ? "FILTER(isIRI(?x))" : StringUtils.EMPTY)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT_CLAUSE, limit == null ? StringUtils.EMPTY : "LIMIT " + limit);
-        return readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
     }
 
     // Up to 1000 non-blank instances of the reference population (as readClassInstanceSample): a small population without blank nodes is read whole;
     // if blank nodes are possible, FILTER(isIRI) with LIMIT 1000 is tried first and, if it fails, the instances are read without the filter
     // (LIMIT 2000, no LIMIT for a population below 2000) and the blank nodes are skipped
     @Nullable
-    private List<String> readPropertyRelationInstanceSample(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable Long populationSize, boolean noBlankNodes,
+    private List<String> readPropertyRelationInstanceSample(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable Long populationSize, boolean noBlankNodes,
                                                             @Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        SparqlQueryBuilder queryBuilder;
         List<String> instances;
         if (noBlankNodes) {
-            instances = readPropertyRelationInstances(property, linkType, false, isSmallEntity(populationSize) ? null : (long) SMALL_ENTITY_SIZE, request);
+            queryBuilder = buildPropertyRelationInstancesQuery(property, linkType, false, isSmallEntity(populationSize) ? null : (long) SMALL_ENTITY_SIZE, request);
+            instances = readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
         } else {
-            instances = readPropertyRelationInstances(property, linkType, true, (long) SMALL_ENTITY_SIZE, request);
+            queryBuilder = buildPropertyRelationInstancesQuery(property, linkType, true, (long) SMALL_ENTITY_SIZE, request);
+            instances = readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
             if (instances == null) {
-                instances = readPropertyRelationInstances(property, linkType, false, (populationSize != null && populationSize < 2000) ? null : 2000L, request);
+                queryBuilder = buildPropertyRelationInstancesQuery(property, linkType, false, (populationSize != null && populationSize < 2000) ? null : 2000L, request);
+                instances = readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
             }
+        }
+        // only the failure of the last attempt is reported
+        if (instances == null) {
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, property.getPropertyName(), null, queryBuilder);
         }
         return instances != null && instances.size() > SMALL_ENTITY_SIZE ? new ArrayList<>(instances.subList(0, SMALL_ENTITY_SIZE)) : instances;
     }
@@ -3115,6 +3267,15 @@ public class SchemaExtractor {
         }
     }
 
+    @Nullable
+    private Long getPropertyRelationLimit(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        return switch (linkType) {
+            case outgoing -> property.getOutgoingLimit();
+            case incoming -> property.getIncomingLimit();
+            case follower -> property.getFollowersLimit();
+        };
+    }
+
     private void setPropertyRelationLimit(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType, @Nullable Long limit) {
         switch (linkType) {
             case outgoing -> property.setOutgoingLimit(limit);
@@ -3162,7 +3323,8 @@ public class SchemaExtractor {
                 sourceClass.setMinCardinality(1);
             }
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING_LOW, property.getPropertyName(), FIND_PROPERTY_MIN_CARDINALITY.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
+                        property.getPropertyName(), null, queryBuilder);
                 sourceClass.setMinCardinality(0);
                 if (queryResponse.getExecutionTime() > 45) {
                     sourceClass.setMinCardinalityAssertionSize(-1);
@@ -3178,12 +3340,17 @@ public class SchemaExtractor {
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
         if (queryResponse.getResults().isEmpty()) {
+            if (queryResponse.hasErrors()) {
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
+                        property.getPropertyName(), null, queryBuilder);
+            }
             property.setMaxCardinality(1);
             return;
         }
         property.setMaxCardinality(DEFAULT_MAX_CARDINALITY);
         if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING_LOW, property.getPropertyName(), FIND_PROPERTY_MAX_CARDINALITY.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
+                    property.getPropertyName(), null, queryBuilder);
             property.setMaxCardinality(-1);
             if (queryResponse.getExecutionTime() > 45) {
                 property.setMaxCardinalityAssertionSize(-1);
@@ -3201,11 +3368,16 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.getResults().isEmpty()) {
+                if (queryResponse.hasErrors()) {
+                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
+                            property.getPropertyName(), null, queryBuilder);
+                }
                 sourceClass.setMaxCardinality(1);
             } else {
                 sourceClass.setMaxCardinality(DEFAULT_MAX_CARDINALITY);
                 if (queryResponse.hasErrors()) {
-                    schema.getMessages().add(new SchemaExtractorMessage(WARNING_LOW, property.getPropertyName(), FIND_PROPERTY_MAX_CARDINALITY_FOR_SOURCE.name(), queryBuilder.getQueryString()));
+                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
+                            property.getPropertyName(), null, queryBuilder);
                     sourceClass.setMaxCardinality(-1);
                     if (queryResponse.getExecutionTime() > 45) {
                         sourceClass.setMaxCardinalityAssertionSize(-1);
@@ -3222,12 +3394,17 @@ public class SchemaExtractor {
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
         if (queryResponse.getResults().isEmpty()) {
+            if (queryResponse.hasErrors()) {
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
+                        property.getPropertyName(), null, queryBuilder);
+            }
             property.setMaxInverseCardinality(1);
             return;
         }
         property.setMaxInverseCardinality(DEFAULT_MAX_CARDINALITY);
         if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING_LOW, property.getPropertyName(), FIND_INVERSE_PROPERTY_MAX_CARDINALITY.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
+                    property.getPropertyName(), null, queryBuilder);
             property.setMaxInverseCardinality(-1);
             if (queryResponse.getExecutionTime() > 45) {
                 property.setMaxInverseCardinalityAssertionSize(-1);
@@ -3245,7 +3422,8 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING_LOW, property.getPropertyName(), FIND_INVERSE_PROPERTY_MAX_CARDINALITY_FOR_TARGET.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
+                        property.getPropertyName(), null, queryBuilder);
                 targetClass.setMaxInverseCardinality(-1);
                 if (queryResponse.getExecutionTime() > 45) {
                     targetClass.setMaxInverseCardinalityAssertionSize(-1);
@@ -3265,7 +3443,8 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING_LOW, property.getPropertyName(), FIND_INVERSE_PROPERTY_MIN_CARDINALITY.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
+                        property.getPropertyName(), null, queryBuilder);
                 targetClass.setMinInverseCardinality(0);
                 if (queryResponse.getExecutionTime() > 45) {
                     targetClass.setMinInverseCardinalityAssertionSize(-1);
@@ -3418,7 +3597,8 @@ public class SchemaExtractor {
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false);
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
         if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING, propertyName, CHECK_DOMAIN_FOR_PROPERTY.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
+                    propertyName, null, queryBuilder);
             if (queryResponse.getExecutionTime() > 45) {
                 potentialDomain.setSourcePrincipalAssertedSize(-1);
             }
@@ -3436,7 +3616,8 @@ public class SchemaExtractor {
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false);
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
         if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING, propertyName, CHECK_RANGE_FOR_PROPERTY.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
+                    propertyName, null, queryBuilder);
             if (queryResponse.getExecutionTime() > 45) {
                 potentialRange.setTargetPrincipalAssertedSize(-1);
             }
@@ -3457,7 +3638,8 @@ public class SchemaExtractor {
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false);
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
         if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING, propertyName, CHECK_RANGE_FOR_PAIR_SOURCE.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
+                    propertyName, null, queryBuilder);
             if (queryResponse.getExecutionTime() > 45) {
                 potentialRange.setTargetPrincipalAssertedSize(-1);
             }
@@ -3478,7 +3660,8 @@ public class SchemaExtractor {
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false);
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
         if (queryResponse.hasErrors()) {
-            schema.getMessages().add(new SchemaExtractorMessage(WARNING, propertyName, CHECK_DOMAIN_FOR_PAIR_TARGET.name(), queryBuilder.getQueryString()));
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
+                    propertyName, null, queryBuilder);
             if (queryResponse.getExecutionTime() > 45) {
                 potentialDomain.setSourcePrincipalAssertedSize(-1);
             }
@@ -3679,7 +3862,8 @@ public class SchemaExtractor {
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
 
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, propertyName, CHECK_PRINCIPAL_SOURCE.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
+                        propertyName, null, queryBuilder);
             }
             // if the query fails, check additionally only the first biggest class from the list (if the list had more than one class)
             if (queryResponse.hasErrors() && classesForCustomFilter.size() > 1) {
@@ -3691,7 +3875,8 @@ public class SchemaExtractor {
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(Collections.unmodifiableList(existingClasses.subList(0, 1)), classes));
                 queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
                 if (queryResponse.hasErrors()) {
-                    schema.getMessages().add(new SchemaExtractorMessage(WARNING, propertyName, CHECK_PRINCIPAL_SOURCE.name(), queryBuilder.getQueryString()));
+                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
+                            propertyName, null, queryBuilder);
                 }
             }
             isPrincipalSource = queryResponse.hasErrors() || !queryResponse.getResults().isEmpty();
@@ -3717,7 +3902,8 @@ public class SchemaExtractor {
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
 
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, propertyName, CHECK_PRINCIPAL_TARGET.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
+                        propertyName, null, queryBuilder);
             }
             // if the query fails, check additionally only the first biggest class from the list (if the list had more than one class)
             if (queryResponse.hasErrors() && classesForCustomFilter.size() > 1) {
@@ -3729,7 +3915,8 @@ public class SchemaExtractor {
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(Collections.unmodifiableList(existingClasses.subList(0, 1)), classes));
                 queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
                 if (queryResponse.hasErrors()) {
-                    schema.getMessages().add(new SchemaExtractorMessage(WARNING, propertyName, CHECK_PRINCIPAL_TARGET.name(), queryBuilder.getQueryString()));
+                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
+                            propertyName, null, queryBuilder);
                 }
             }
             isPrincipalTarget = queryResponse.hasErrors() || !queryResponse.getResults().isEmpty();
@@ -3757,7 +3944,8 @@ public class SchemaExtractor {
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
 
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, propertyName, CHECK_PRINCIPAL_TARGET_FOR_SOURCE.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
+                        propertyName, null, queryBuilder);
             }
             // if the query fails, check additionally only the first biggest class from the list (if the list had more than one class)
             if (queryResponse.hasErrors() && classesForCustomFilter.size() > 1) {
@@ -3772,7 +3960,8 @@ public class SchemaExtractor {
                 queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
 
                 if (queryResponse.hasErrors()) {
-                    schema.getMessages().add(new SchemaExtractorMessage(WARNING, propertyName, CHECK_PRINCIPAL_TARGET_FOR_SOURCE.name(), queryBuilder.getQueryString()));
+                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
+                            propertyName, null, queryBuilder);
                 }
             }
             isPrincipalTarget = queryResponse.hasErrors() || !queryResponse.getResults().isEmpty();
@@ -3800,7 +3989,8 @@ public class SchemaExtractor {
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
 
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, propertyName, CHECK_PRINCIPAL_SOURCE_FOR_TARGET.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
+                        propertyName, null, queryBuilder);
             }
             // if the query fails, check additionally only the first biggest class from the list (if the list had more than one class)
             if (queryResponse.hasErrors() && classesForCustomFilter.size() > 1) {
@@ -3814,7 +4004,8 @@ public class SchemaExtractor {
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(Collections.unmodifiableList(existingClasses.subList(0, 1)), classes));
                 queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
                 if (queryResponse.hasErrors()) {
-                    schema.getMessages().add(new SchemaExtractorMessage(WARNING, propertyName, CHECK_PRINCIPAL_SOURCE_FOR_TARGET.name(), queryBuilder.getQueryString()));
+                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
+                            propertyName, null, queryBuilder);
                 }
             }
             isPrincipalSource = queryResponse.hasErrors() || !queryResponse.getResults().isEmpty();
@@ -3971,6 +4162,10 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, clazz.getClassificationProperty())
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, request.getSampleLimitForInstanceNamespacesCalculation().toString());
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+            if (queryResponse.hasErrors()) {
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.INSTANCE_NAMESPACES,
+                        clazz.getFullName(), null, queryBuilder);
+            }
             if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty()) {
                 queryResponse.getResults().forEach(queryResult -> {
                     String instanceNamespace = queryResult.getValue(SPARQL_QUERY_BINDING_NAME_NAMESPACE);
@@ -3991,6 +4186,10 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getFullName(), false)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, request.getSampleLimitForInstanceNamespacesCalculation().toString());
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+            if (queryResponse.hasErrors()) {
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.INSTANCE_NAMESPACES,
+                        property.getFullName(), null, queryBuilder);
+            }
             if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty()) {
                 queryResponse.getResults().forEach(queryResult -> {
                     String instanceNamespace = queryResult.getValue(SPARQL_QUERY_BINDING_NAME_NAMESPACE);
@@ -4007,6 +4206,10 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getFullName(), false)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, request.getSampleLimitForInstanceNamespacesCalculation().toString());
             queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+            if (queryResponse.hasErrors()) {
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.INSTANCE_NAMESPACES,
+                        property.getFullName(), null, queryBuilder);
+            }
             if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty()) {
                 queryResponse.getResults().forEach(queryResult -> {
                     String instanceNamespace = queryResult.getValue(SPARQL_QUERY_BINDING_NAME_NAMESPACE);
@@ -4029,6 +4232,10 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_A_FULL, clazz.getFullName(), clazz.getIsLiteral())
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, clazz.getClassificationProperty());
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+            if (queryResponse.hasErrors()) {
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.INSTANCE_NAMESPACES,
+                        clazz.getFullName(), null, queryBuilder);
+            }
             if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty()) {
                 queryResponse.getResults().forEach(queryResult -> {
                     String instanceNamespace = queryResult.getValue(SPARQL_QUERY_BINDING_NAME_NAMESPACE);
@@ -4048,6 +4255,10 @@ public class SchemaExtractor {
             SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(FIND_INSTANCE_NAMESPACES_FOR_PROPERTY_SUBJECTS.name()), FIND_INSTANCE_NAMESPACES_FOR_PROPERTY_SUBJECTS)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getFullName(), false);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+            if (queryResponse.hasErrors()) {
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.INSTANCE_NAMESPACES,
+                        property.getFullName(), null, queryBuilder);
+            }
             if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty()) {
                 queryResponse.getResults().forEach(queryResult -> {
                     String instanceNamespace = queryResult.getValue(SPARQL_QUERY_BINDING_NAME_NAMESPACE);
@@ -4063,6 +4274,10 @@ public class SchemaExtractor {
             queryBuilder = new SparqlQueryBuilder(request.getQueries().get(FIND_INSTANCE_NAMESPACES_FOR_PROPERTY_OBJECTS.name()), FIND_INSTANCE_NAMESPACES_FOR_PROPERTY_OBJECTS)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getFullName(), false);
             queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+            if (queryResponse.hasErrors()) {
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.INSTANCE_NAMESPACES,
+                        property.getFullName(), null, queryBuilder);
+            }
             if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty()) {
                 queryResponse.getResults().forEach(queryResult -> {
                     String instanceNamespace = queryResult.getValue(SPARQL_QUERY_BINDING_NAME_NAMESPACE);
@@ -4214,6 +4429,12 @@ public class SchemaExtractor {
                     queryBuilder.withContextParam(SPARQL_QUERY_BINDING_NAME_VALUES, StringUtils.EMPTY);
                 }
                 queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+                if (queryResponse.hasErrors()) {
+                    addExtractionMessage(schema, NOTE,
+                            intersectionQuery == FIND_INTERSECTION_CLASSES_FOR_KNOWN_CLASS_DISTINCT
+                                    ? SchemaExtractorMessage.FunctionalityType.DISTINCT : SchemaExtractorMessage.FunctionalityType.STRUCT,
+                            classA.getFullName(), null, queryBuilder);
+                }
                 if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty()) {
                     updateGraphOfClassesWithNeighbors(schema, classA.getFullName(), queryResponse.getResults(), graphOfClasses, request);
                     queryResponse.getResults().clear();
@@ -4249,8 +4470,9 @@ public class SchemaExtractor {
                         if (!checkQueryResponse.hasErrors()) {
                             updateProcessedClasses(processedClasses, classA, classB);
                         } else {
-                            schema.getMessages().add(new SchemaExtractorMessage(WARNING, "Check class intersection failed. Assume no intersection",
-                                    classA.getFullName(), null, CHECK_CLASS_INTERSECTION_PLAIN.name(), queryBuilder.getQueryString()));
+                            addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_SUB,
+                                    classA.getFullName(), null, queryBuilder,
+                                    "Check class intersection failed. Assume no intersection.");
                         }
                         if (!checkQueryResponse.hasErrors() && !checkQueryResponse.getResults().isEmpty()) {
                             queryBuilder = new SparqlQueryBuilder(request.getQueries().get(checkQuery.name()), checkQuery)
@@ -4263,8 +4485,9 @@ public class SchemaExtractor {
                                 Long intersectionCount = SchemaUtil.getLongValueFromString(countQueryResponse.getResults().get(0).getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
                                 addNeighbor(graphOfClasses, classA.getFullName(), classB.getFullName(), intersectionCount);
                             } else if (countQueryResponse.hasErrors()) {
-                                schema.getMessages().add(new SchemaExtractorMessage(WARNING, "Check class intersection: Unable to obtain statistics",
-                                        classA.getFullName(), null, checkQuery.name(), queryBuilder.getQueryString()));
+                                addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.COUNT,
+                                        classA.getFullName(), null, queryBuilder,
+                                        checkQuery == CHECK_CLASS_INTERSECTION_DISTINCT ? "Check class intersection. Unable to obtain distinct statistics." : "Check class intersection. Unable to obtain statistics.");
                             }
                         }
                     }
@@ -4520,8 +4743,9 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_B, neighborClassInfo.getClassificationProperty());
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
-                schema.getMessages().add(new SchemaExtractorMessage(WARNING, "Check superclass failed. Assume no superclass relation.",
-                        currentClass.getFullName(), null, CHECK_SUPERCLASS.name(), queryBuilder.getQueryString()));
+                addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_SUB,
+                        currentClass.getFullName(), null, queryBuilder,
+                        "Check superclass failed. Assume no superclass relation.");
             }
             if (!queryResponse.getResults().isEmpty()) {
                 continue;
@@ -4732,9 +4956,9 @@ public class SchemaExtractor {
             findLabelProperty(label, prefixMap);
             if (label.getLabelProperty() != null) {
                 log.info(request.getCorrelationId() + " - findLabelsForClasses" + label);
-                buildLabelsForSchemaElements(request, label, schema.getClasses());
+                buildLabelsForSchemaElements(request, schema, label, schema.getClasses());
                 log.info(request.getCorrelationId() + " - findLabelsForProperties " + label);
-                buildLabelsForSchemaElements(request, label, schema.getProperties());
+                buildLabelsForSchemaElements(request, schema, label, schema.getProperties());
             }
         });
     }
@@ -4765,7 +4989,7 @@ public class SchemaExtractor {
         }
     }
 
-    protected void buildLabelsForSchemaElements(@Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaExtractorRequestedLabelDto label,
+    protected void buildLabelsForSchemaElements(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema, @Nonnull SchemaExtractorRequestedLabelDto label,
                                                 @Nonnull List<? extends SchemaElement> elements) {
         elements.forEach(element -> {
             QueryResponse queryResponse;
@@ -4774,12 +4998,20 @@ public class SchemaExtractor {
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_RESOURCE1, element.getFullName(), element.getIsLiteral())
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_RESOURCE2, label.getLabelProperty(), false);
                 queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+                if (queryResponse.hasErrors()) {
+                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.LABELS,
+                            element.getFullName(), null, queryBuilder);
+                }
             } else {
                 SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(FIND_LABEL_WITH_LANG.name()), FIND_LABEL_WITH_LANG)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_RESOURCE1, element.getFullName(), element.getIsLiteral())
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_RESOURCE2, label.getLabelProperty(), false)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildFilterWithLanguages(label.getLanguages()));
                 queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+                if (queryResponse.hasErrors()) {
+                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.LABELS,
+                            element.getFullName(), null, queryBuilder);
+                }
             }
             for (QueryResult queryResult : queryResponse.getResults()) {
                 String value = queryResult.getValue(SPARQL_QUERY_BINDING_NAME_VALUE);
