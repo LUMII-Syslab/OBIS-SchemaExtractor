@@ -2532,7 +2532,8 @@ public class SchemaExtractor {
 
     // Send per-entity starts only to the detail logger while top-level procedure starts retain console and file logging.
     private void logClassPropertyProcedure(ClassPropertyContext context, String procedure, String entity) {
-        String text = context.request.getCorrelationId() + " - " + procedure + (entity == null ? "" : " [" + entity + "]");
+        String prefix = entity == null && context.firstPass != null ? "Extra CP analysis: " : "";
+        String text = context.request.getCorrelationId() + " - " + prefix + procedure + (entity == null ? "" : " [" + entity + "]");
         if (entity == null) log.info(text); else procedureDetailLog.info(text);
     }
 
@@ -3448,29 +3449,30 @@ public class SchemaExtractor {
     // Discover directional followers here and complete unresolved pairs in the ordered PP phase.
     protected void determineFollowers(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request,
                                       @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties) {
-        discoverPropertyRelation(schema, properties, request, property, SchemaExtractorPropertyRelatedPropertyInfo.LinkType.follower, false);
+        discoverPropertyRelation(schema, properties, request, property, SchemaExtractorPropertyRelatedPropertyInfo.LinkType.follower, false, "");
     }
 
     protected void determineOutgoingProperties(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request,
                                                @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties) {
-        discoverPropertyRelation(schema, properties, request, property, SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing, false);
+        discoverPropertyRelation(schema, properties, request, property, SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing, false, "");
     }
 
     protected void determineIncomingProperties(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request,
                                                @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties) {
-        discoverPropertyRelation(schema, properties, request, property, SchemaExtractorPropertyRelatedPropertyInfo.LinkType.incoming, false);
+        discoverPropertyRelation(schema, properties, request, property, SchemaExtractorPropertyRelatedPropertyInfo.LinkType.incoming, false, "");
     }
 
     // Share the same templates and fallbacks between fixed-scope extraction and property discovery.
     private void discoverPropertyRelation(Schema schema, Map<String, SchemaExtractorPropertyNodeInfo> properties,
                                           SchemaExtractorRequestDto request, SchemaExtractorPropertyNodeInfo property,
-                                          SchemaExtractorPropertyRelatedPropertyInfo.LinkType type, boolean discoverNewProperties) {
+                                          SchemaExtractorPropertyRelatedPropertyInfo.LinkType type, boolean discoverNewProperties, String progress) {
         String procedure = switch (type) {
             case outgoing -> "OutgoingProperties";
             case incoming -> "IncomingProperties";
             case follower -> "Followers";
         };
-        log.info(request.getCorrelationId() + " - determineProperty" + procedure + " [" + property.getPropertyName() + "]");
+        log.info("{} - determineProperty{}{} [{}]", request.getCorrelationId(), procedure,
+                progress.isEmpty() ? "" : " " + progress, property.getPropertyName());
         SchemaExtractorQueries full = switch (type) {
             case outgoing -> selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_OUTGOING_PROPERTIES, FIND_PROPERTY_OUTGOING_PROPERTIES_DISTINCT);
             case incoming -> selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_INCOMING_PROPERTIES, FIND_PROPERTY_INCOMING_PROPERTIES_DISTINCT);
@@ -3518,12 +3520,10 @@ public class SchemaExtractor {
 
     private void discoverFixedPropertyRelations(Schema schema, Map<String, SchemaExtractorPropertyNodeInfo> properties,
                                                  SchemaExtractorRequestDto request, SchemaExtractorPropertyRelatedPropertyInfo.LinkType type) {
+        int total = properties.size();
+        int position = 0;
         for (SchemaExtractorPropertyNodeInfo property : properties.values()) {
-            switch (type) {
-                case outgoing -> determineOutgoingProperties(schema, property, request, properties);
-                case incoming -> determineIncomingProperties(schema, property, request, properties);
-                case follower -> determineFollowers(schema, property, request, properties);
-            }
+            discoverPropertyRelation(schema, properties, request, property, type, false, ++position + " of " + total);
         }
     }
 
@@ -3539,17 +3539,27 @@ public class SchemaExtractor {
         }
 
         Deque<SchemaExtractorPropertyNodeInfo> pending = new ArrayDeque<>(properties.values());
-        while (!pending.isEmpty()) {
-            SchemaExtractorPropertyNodeInfo property = pending.removeFirst();
-            for (var type : directions) {
-                discoverPropertyRelation(schema, properties, request, property, type, true);
-                for (SchemaExtractorPropertyRelatedPropertyInfo link : propertyRelationLinks(property, type)) {
-                    String name = link.getPropertyName();
-                    if (properties.containsKey(name)) continue;
-                    addProperty(name, null, properties, request);
-                    SchemaExtractorPropertyNodeInfo added = properties.get(name);
-                    initializeNewProperty.accept(added);
-                    pending.addLast(added);
+        for (int round = 0; !pending.isEmpty(); round++) {
+            // Freeze the round size while new discoveries enter the queue for the next round.
+            int total = pending.size();
+            String prefix = switch (round) {
+                case 0 -> "";
+                case 1 -> "extra ";
+                default -> "extra(" + round + ") ";
+            };
+            for (int position = 1; position <= total; position++) {
+                SchemaExtractorPropertyNodeInfo property = pending.removeFirst();
+                String progress = prefix + position + " of " + total;
+                for (var type : directions) {
+                    discoverPropertyRelation(schema, properties, request, property, type, true, progress);
+                    for (SchemaExtractorPropertyRelatedPropertyInfo link : propertyRelationLinks(property, type)) {
+                        String name = link.getPropertyName();
+                        if (properties.containsKey(name)) continue;
+                        addProperty(name, null, properties, request);
+                        SchemaExtractorPropertyNodeInfo added = properties.get(name);
+                        initializeNewProperty.accept(added);
+                        pending.addLast(added);
+                    }
                 }
             }
         }
@@ -3688,6 +3698,12 @@ public class SchemaExtractor {
     // Preserve pair completion while classifying failed individual existence checks as MESSAGE/STRUCT_PP.
     private void executeDetailsQueriesOption2(SchemaExtractorRequestDto request, Schema schema,
                                               Map<String, SchemaExtractorPropertyNodeInfo> properties, SchemaExtractorPropertyRelatedPropertyInfo.LinkType type) {
+        String direction = switch (type) {
+            case outgoing -> "outgoing";
+            case incoming -> "incoming";
+            case follower -> "following";
+        };
+        log.info("{} - Starting {} pair completion", request.getCorrelationId(), direction);
         boolean symmetric = type != SchemaExtractorPropertyRelatedPropertyInfo.LinkType.follower;
         Map<String, PropertyRelationState> states = new LinkedHashMap<>();
         properties.forEach((name, property) -> states.put(name, new PropertyRelationState(propertyRelationLinks(property, type), propertyRelationQuality(property, type))));
@@ -3718,6 +3734,8 @@ public class SchemaExtractor {
         } else {
             List<SchemaExtractorPropertyNodeInfo> ordered = new ArrayList<>(properties.values());
             SchemaExtractorQueries check = propertyRelationCheck(type);
+            long totalPairs = countPendingPropertyRelationChecks(states, symmetric);
+            long checkedPairs = 0;
             for (int i = 0; i < ordered.size(); i++) {
                 SchemaExtractorPropertyNodeInfo property = ordered.get(i);
                 PropertyRelationState state = states.get(property.getPropertyName());
@@ -3729,6 +3747,10 @@ public class SchemaExtractor {
                     if (state.quality == 7 || symmetric && reverse.quality == 7) continue;
                     SparqlQueryBuilder query = propertyRelationPairQuery(request, property, other, type, check);
                     QueryResponse response = sparqlEndpointProcessor.read(request, query);
+                    checkedPairs++;
+                    if (checkedPairs % 10 == 0) {
+                        log.info("{} - {} of {} {} pairs checking done", request.getCorrelationId(), checkedPairs, totalPairs, direction);
+                    }
                     if (response.hasErrors()) {
                         state.unresolved++;
                         if (symmetric && property != other) reverse.unresolved++;
@@ -3758,6 +3780,26 @@ public class SchemaExtractor {
             links.clear();
             links.addAll(state.links.values());
         });
+    }
+
+    // Count pending checks from the sparse links after symmetric evidence has been applied.
+    private long countPendingPropertyRelationChecks(Map<String, PropertyRelationState> states, boolean symmetric) {
+        long incomplete = 0;
+        long knownLinks = 0;
+        long selfLinks = 0;
+        for (var entry : states.entrySet()) {
+            if (entry.getValue().quality == 7) continue;
+            incomplete++;
+            for (String name : entry.getValue().links.keySet()) {
+                PropertyRelationState other = states.get(name);
+                if (other == null || symmetric && other.quality == 7) continue;
+                knownLinks++;
+                if (symmetric && entry.getKey().equals(name)) selfLinks++;
+            }
+        }
+        // Each mirror contributes two known links, while a known self-pair contributes only one.
+        return symmetric ? incomplete * (incomplete + 1) / 2 - (knownLinks + selfLinks) / 2
+                : incomplete * states.size() - knownLinks;
     }
 
     // Preserve directional count outcomes while assigning COUNT diagnostics and the exact query-specific CSV wording.
