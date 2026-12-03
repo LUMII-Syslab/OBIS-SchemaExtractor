@@ -170,6 +170,14 @@ calculateClosedClassSets: true
 # Allowed values: [none, propertyLevelOnly, propertyLevelAndClassContext]
 calculateCardinalities: "propertyLevelAndClassContext"
 
+# Description: If a cardinality query fails after running longer than 45 seconds (in every attempt), take it as a sign that the cardinality
+# assertion holds and set the cardinality 1 (with the assertion size -1). Otherwise a failed query gives the default cardinality (no assertion).
+# Configuration file only.
+# Required: false
+# Default: false
+# Allowed values: [true, false]
+estimateCardinalities: false
+
 # Description: Calculate data types for attributes. May consider propertyLevelOnly for larger schemas.
 # Required: true
 # Default: propertyLevelAndClassContext

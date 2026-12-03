@@ -27,6 +27,7 @@ import javax.annotation.Nullable;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static lv.lumii.obis.schema.constants.SchemaConstants.*;
@@ -70,6 +71,8 @@ public class SchemaExtractor {
     private static final List<Long> classPropertyLimits = List.of(1000L, 3000L, 10000L, 100000L, 1000000L, 10000000L);
     // properties and classes with at most this many distinct subjects/objects/instances are checked by their instances, if other checks fail
     private static final int SMALL_ENTITY_SIZE = 1000;
+    // a cardinality query failing after a longer run is taken as a sign of the cardinality 1 (only with estimateCardinalities)
+    private static final long CARDINALITY_ESTIMATE_FAILURE_SECONDS = 45;
     // the class based checks are restricted to the properties not handled by the property based check, if there are not more of them than this
     private static final int MAX_RESIDUAL_PROPERTIES = 10;
 
@@ -3308,6 +3311,18 @@ public class SchemaExtractor {
         };
     }
 
+    // Reports a failed cardinality query (with the class of a class context query as the related entity). With estimateCardinalities, a query whose
+    // every failed attempt ran longer than CARDINALITY_ESTIMATE_FAILURE_SECONDS is taken as a sign of the cardinality 1: returns true then.
+    private boolean reportCardinalityFailure(@Nonnull Schema schema, @Nonnull SchemaExtractorRequestDto request, @Nonnull String propertyName,
+                                             @Nullable String contextClass, @Nonnull SparqlQueryBuilder queryBuilder, @Nonnull QueryResponse queryResponse) {
+        Long shortestFailedAttempt = queryResponse.getShortestFailedAttemptDurationNanos();
+        boolean estimated = request.getEstimateCardinalities() && shortestFailedAttempt != null
+                && shortestFailedAttempt > TimeUnit.SECONDS.toNanos(CARDINALITY_ESTIMATE_FAILURE_SECONDS);
+        addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY, propertyName, contextClass, queryBuilder,
+                estimated ? "The cardinality has been set on the basis of the query failure" : null);
+        return estimated;
+    }
+
     protected void determinePropertySourceMinCardinality(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property,
                                                          @Nonnull SchemaExtractorRequestDto request, int totalCountOfProperties) {
         log.info(request.getCorrelationId() + " - determinePropertySourceMinCardinality [" + property.getPropertyName() + "]");
@@ -3317,18 +3332,13 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, sourceClass.getClassificationProperty())
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-            if (!queryResponse.getResults().isEmpty()) {
-                sourceClass.setMinCardinality(DEFAULT_MIN_CARDINALITY);
-            } else {
-                sourceClass.setMinCardinality(1);
-            }
             if (queryResponse.hasErrors()) {
-                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
-                        property.getPropertyName(), null, queryBuilder);
-                sourceClass.setMinCardinality(0);
-                if (queryResponse.getExecutionTime() > 45) {
-                    sourceClass.setMinCardinalityAssertionSize(-1);
-                }
+                boolean estimated = reportCardinalityFailure(schema, request, property.getPropertyName(), sourceClass.getClassName(), queryBuilder, queryResponse);
+                sourceClass.setMinCardinality(estimated ? 1 : DEFAULT_MIN_CARDINALITY);
+                sourceClass.setMinCardinalityAssertionSize(estimated ? -1 : null);
+            } else {
+                sourceClass.setMinCardinality(queryResponse.getResults().isEmpty() ? 1 : DEFAULT_MIN_CARDINALITY);
+                sourceClass.setMinCardinalityAssertionSize(null);
             }
         });
     }
@@ -3339,22 +3349,13 @@ public class SchemaExtractor {
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(FIND_PROPERTY_MAX_CARDINALITY.name()), FIND_PROPERTY_MAX_CARDINALITY)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-        if (queryResponse.getResults().isEmpty()) {
-            if (queryResponse.hasErrors()) {
-                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
-                        property.getPropertyName(), null, queryBuilder);
-            }
-            property.setMaxCardinality(1);
-            return;
-        }
-        property.setMaxCardinality(DEFAULT_MAX_CARDINALITY);
         if (queryResponse.hasErrors()) {
-            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
-                    property.getPropertyName(), null, queryBuilder);
-            property.setMaxCardinality(-1);
-            if (queryResponse.getExecutionTime() > 45) {
-                property.setMaxCardinalityAssertionSize(-1);
-            }
+            boolean estimated = reportCardinalityFailure(schema, request, property.getPropertyName(), null, queryBuilder, queryResponse);
+            property.setMaxCardinality(estimated ? 1 : DEFAULT_MAX_CARDINALITY);
+            property.setMaxCardinalityAssertionSize(estimated ? -1 : null);
+        } else {
+            property.setMaxCardinality(queryResponse.getResults().isEmpty() ? 1 : DEFAULT_MAX_CARDINALITY);
+            property.setMaxCardinalityAssertionSize(null);
         }
     }
 
@@ -3367,22 +3368,13 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, sourceClass.getClassificationProperty())
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-            if (queryResponse.getResults().isEmpty()) {
-                if (queryResponse.hasErrors()) {
-                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
-                            property.getPropertyName(), null, queryBuilder);
-                }
-                sourceClass.setMaxCardinality(1);
+            if (queryResponse.hasErrors()) {
+                boolean estimated = reportCardinalityFailure(schema, request, property.getPropertyName(), sourceClass.getClassName(), queryBuilder, queryResponse);
+                sourceClass.setMaxCardinality(estimated ? 1 : DEFAULT_MAX_CARDINALITY);
+                sourceClass.setMaxCardinalityAssertionSize(estimated ? -1 : null);
             } else {
-                sourceClass.setMaxCardinality(DEFAULT_MAX_CARDINALITY);
-                if (queryResponse.hasErrors()) {
-                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
-                            property.getPropertyName(), null, queryBuilder);
-                    sourceClass.setMaxCardinality(-1);
-                    if (queryResponse.getExecutionTime() > 45) {
-                        sourceClass.setMaxCardinalityAssertionSize(-1);
-                    }
-                }
+                sourceClass.setMaxCardinality(queryResponse.getResults().isEmpty() ? 1 : DEFAULT_MAX_CARDINALITY);
+                sourceClass.setMaxCardinalityAssertionSize(null);
             }
         });
     }
@@ -3393,22 +3385,13 @@ public class SchemaExtractor {
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(FIND_INVERSE_PROPERTY_MAX_CARDINALITY.name()), FIND_INVERSE_PROPERTY_MAX_CARDINALITY)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-        if (queryResponse.getResults().isEmpty()) {
-            if (queryResponse.hasErrors()) {
-                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
-                        property.getPropertyName(), null, queryBuilder);
-            }
-            property.setMaxInverseCardinality(1);
-            return;
-        }
-        property.setMaxInverseCardinality(DEFAULT_MAX_CARDINALITY);
         if (queryResponse.hasErrors()) {
-            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
-                    property.getPropertyName(), null, queryBuilder);
-            property.setMaxInverseCardinality(-1);
-            if (queryResponse.getExecutionTime() > 45) {
-                property.setMaxInverseCardinalityAssertionSize(-1);
-            }
+            boolean estimated = reportCardinalityFailure(schema, request, property.getPropertyName(), null, queryBuilder, queryResponse);
+            property.setMaxInverseCardinality(estimated ? 1 : DEFAULT_MAX_CARDINALITY);
+            property.setMaxInverseCardinalityAssertionSize(estimated ? -1 : null);
+        } else {
+            property.setMaxInverseCardinality(queryResponse.getResults().isEmpty() ? 1 : DEFAULT_MAX_CARDINALITY);
+            property.setMaxInverseCardinalityAssertionSize(null);
         }
     }
 
@@ -3422,14 +3405,13 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
-                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
-                        property.getPropertyName(), null, queryBuilder);
-                targetClass.setMaxInverseCardinality(-1);
-                if (queryResponse.getExecutionTime() > 45) {
-                    targetClass.setMaxInverseCardinalityAssertionSize(-1);
-                }
+                boolean estimated = reportCardinalityFailure(schema, request, property.getPropertyName(), targetClass.getClassName(), queryBuilder, queryResponse);
+                targetClass.setMaxInverseCardinality(estimated ? 1 : DEFAULT_MAX_CARDINALITY);
+                targetClass.setMaxInverseCardinalityAssertionSize(estimated ? -1 : null);
+            } else {
+                targetClass.setMaxInverseCardinality(queryResponse.getResults().isEmpty() ? 1 : DEFAULT_MAX_CARDINALITY);
+                targetClass.setMaxInverseCardinalityAssertionSize(null);
             }
-            targetClass.setMaxInverseCardinality(queryResponse.getResults().isEmpty() ? 1 : DEFAULT_MAX_CARDINALITY);
         });
     }
 
@@ -3443,14 +3425,13 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
-                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY,
-                        property.getPropertyName(), null, queryBuilder);
-                targetClass.setMinInverseCardinality(0);
-                if (queryResponse.getExecutionTime() > 45) {
-                    targetClass.setMinInverseCardinalityAssertionSize(-1);
-                }
+                boolean estimated = reportCardinalityFailure(schema, request, property.getPropertyName(), targetClass.getClassName(), queryBuilder, queryResponse);
+                targetClass.setMinInverseCardinality(estimated ? 1 : DEFAULT_MIN_CARDINALITY);
+                targetClass.setMinInverseCardinalityAssertionSize(estimated ? -1 : null);
+            } else {
+                targetClass.setMinInverseCardinality(queryResponse.getResults().isEmpty() ? 1 : DEFAULT_MIN_CARDINALITY);
+                targetClass.setMinInverseCardinalityAssertionSize(null);
             }
-            targetClass.setMinInverseCardinality(!queryResponse.getResults().isEmpty() ? DEFAULT_MIN_CARDINALITY : 1);
         });
     }
 

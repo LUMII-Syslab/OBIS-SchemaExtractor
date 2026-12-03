@@ -211,6 +211,8 @@ public class SparqlEndpointProcessor {
     private QueryResponse requestData(@Nonnull SparqlEndpointConfig request, @Nonnull String queryName, @Nonnull String sparqlQuery, @Nonnull String sparqlQueryForLogging,
                                       @Nullable QueryType queryType, @Nullable Long timeout, int attempt, boolean withRetry) {
         LocalDateTime startTime = LocalDateTime.now();
+        // the duration of this attempt only (without the health checks and waiting after a failure), for the cardinality estimates
+        long attemptStartNanos = System.nanoTime();
         QueryResponse response = new QueryResponse();
         List<QueryResult> queryResults = null;
         ResultSet resultSet;
@@ -231,6 +233,8 @@ public class SparqlEndpointProcessor {
         } catch (Exception e) {
             // a partially read result is not a valid response
             queryResults = null;
+            long failedAttemptNanos = System.nanoTime() - attemptStartNanos;
+            response.setShortestFailedAttemptDurationNanos(failedAttemptNanos);
             // Measure failure before health checks or waiting so only fast regular queries may change method on their retry.
             long failedAttemptSeconds = Duration.between(startTime, LocalDateTime.now()).getSeconds();
             if (e instanceof QueryExceptionHTTP) {
@@ -254,14 +258,14 @@ public class SparqlEndpointProcessor {
                 if (attempt < RETRY_COUNT) {
                     if (isGetRejection(request, e)) {
                         // The endpoint answered, but refused this GET; POST avoids it, so health checks and delayOnFailure would only waste time.
-                        return retryRequest(request, queryName, sparqlQuery, sparqlQueryForLogging, queryType, timeout, attempt + 1, withRetry, true, failure, failedAttemptSeconds);
+                        return retryRequest(request, queryName, sparqlQuery, sparqlQueryForLogging, queryType, timeout, attempt + 1, withRetry, true, failure, failedAttemptSeconds, failedAttemptNanos);
                     }
                     log.warn(String.format("SPARQL queries encountered errors, running validation queries to check the endpoint availability - [ %s ]",
                             SchemaUtil.getEndpointLinkText(request.getEndpointUrl(), request.getGraphName())));
                     boolean endpointIsHealthyWithoutRetries = checkEndpointHealthAndStopExecutionOnError(request, true);
                     if (!endpointIsHealthyWithoutRetries || !QueryType.SMALL.equals(queryType) || failedAttemptSeconds < FAST_QUERY_RETRY_SECONDS) {
                         boolean switchMethod = failedAttemptSeconds < FAST_QUERY_RETRY_SECONDS && Boolean.TRUE.equals(request.getGetMethodAvailable()) && Boolean.TRUE.equals(request.getPostMethodAvailable());
-                        return retryRequest(request, queryName, sparqlQuery, sparqlQueryForLogging, queryType, timeout, attempt + 1, withRetry, switchMethod, failure, failedAttemptSeconds);
+                        return retryRequest(request, queryName, sparqlQuery, sparqlQueryForLogging, queryType, timeout, attempt + 1, withRetry, switchMethod, failure, failedAttemptSeconds, failedAttemptNanos);
                     }
                 }
             } else {
@@ -292,7 +296,7 @@ public class SparqlEndpointProcessor {
     @Nonnull
     private QueryResponse retryRequest(@Nonnull SparqlEndpointConfig request, @Nonnull String queryName, @Nonnull String sparqlQuery, @Nonnull String sparqlQueryForLogging,
                                        @Nullable QueryType queryType, @Nullable Long timeout, int nextAttempt, boolean withRetry, boolean switchMethod,
-                                       @Nonnull String failure, long failedAttemptSeconds) {
+                                       @Nonnull String failure, long failedAttemptSeconds, long failedAttemptNanos) {
         boolean originalPostMethod = request.isPostRequest();
         if (switchMethod) {
             request.setPostRequest(!originalPostMethod);
@@ -301,6 +305,9 @@ public class SparqlEndpointProcessor {
                     queryName, methodName(!originalPostMethod), methodName(originalPostMethod), failure, failedAttemptSeconds));
         }
         QueryResponse retried = requestData(request, queryName, sparqlQuery, sparqlQueryForLogging, queryType, timeout, nextAttempt, withRetry);
+        // the shortest failed attempt of all attempts, also when the retry succeeded
+        Long retriedFailedAttemptNanos = retried.getShortestFailedAttemptDurationNanos();
+        retried.setShortestFailedAttemptDurationNanos(retriedFailedAttemptNanos == null ? failedAttemptNanos : Math.min(failedAttemptNanos, retriedFailedAttemptNanos));
         if (retried.hasErrors() && switchMethod) {
             request.setPostRequest(originalPostMethod);
             request.setMethodSwitchCause(null);

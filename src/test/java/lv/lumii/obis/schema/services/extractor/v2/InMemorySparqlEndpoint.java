@@ -36,6 +36,8 @@ public class InMemorySparqlEndpoint implements AutoCloseable {
     private final List<Predicate<String>> failingQueries = new ArrayList<>();
     private final Map<Predicate<String>, String> fixedResponses = new LinkedHashMap<>();
     private final List<String> executedQueries = Collections.synchronizedList(new ArrayList<>());
+    private final Map<Predicate<String>, Long> delays = new LinkedHashMap<>();
+    private final List<Predicate<String>> failingOnceQueries = new ArrayList<>();
 
     public InMemorySparqlEndpoint(Model model) throws IOException {
         this.model = model;
@@ -50,6 +52,18 @@ public class InMemorySparqlEndpoint implements AutoCloseable {
 
     public InMemorySparqlEndpoint failWhen(Predicate<String> query) {
         failingQueries.add(query);
+        return this;
+    }
+
+    // the first matching query fails, the next ones are answered
+    public InMemorySparqlEndpoint failOnceWhen(Predicate<String> query) {
+        failingOnceQueries.add(query);
+        return this;
+    }
+
+    // the matching queries are answered (or fail) after the given time
+    public InMemorySparqlEndpoint delayWhen(Predicate<String> query, long millis) {
+        delays.put(query, millis);
         return this;
     }
 
@@ -73,6 +87,17 @@ public class InMemorySparqlEndpoint implements AutoCloseable {
             boolean healthCheck = HEALTH_CHECK_QUERY.equals(query.trim());
             if (!healthCheck) {
                 executedQueries.add(query);
+                for (Map.Entry<Predicate<String>, Long> delay : delays.entrySet()) {
+                    if (delay.getKey().test(query)) {
+                        Thread.sleep(delay.getValue());
+                    }
+                }
+                Predicate<String> failingOnce = failingOnceQueries.stream().filter(rule -> rule.test(query)).findFirst().orElse(null);
+                if (failingOnce != null) {
+                    failingOnceQueries.remove(failingOnce);
+                    send(exchange, 500, "text/plain", "query failure simulated by the test");
+                    return;
+                }
                 if (failingQueries.stream().anyMatch(rule -> rule.test(query))) {
                     send(exchange, 500, "text/plain", "query failure simulated by the test");
                     return;
