@@ -385,6 +385,24 @@ class SchemaExtractorMessageModelTest {
                 .allMatch(message -> message.getMessageLevel() == MESSAGE && "Property follower triple count unavailable".equals(message.getMessage()));
     }
 
+    // the unionBased importance index checks (development-plus c6c4f17): Z intersects the important classes X and Y, so for q, the sources, targets
+    // and pairs of Z are checked against both of them and, after the failure, against the first of them alone
+    @Test
+    void failedPrincipalClassChecksAreImportanceIndexNotes() {
+        addPrincipalClassData();
+        SchemaExtractorRequestDto request = request(SchemaExtractorRequestDto.DistinctQueryMode.no);
+        List<SchemaExtractorQueries> principalChecks = List.of(CHECK_PRINCIPAL_SOURCE, CHECK_PRINCIPAL_TARGET, CHECK_PRINCIPAL_TARGET_FOR_SOURCE, CHECK_PRINCIPAL_SOURCE_FOR_TARGET);
+        fail(request, principalChecks);
+
+        Schema schema = run("principal-classes", request);
+
+        for (SchemaExtractorQueries query : principalChecks) {
+            assertThat(messages(schema, query)).as(query.name()).allMatch(message -> message.getMessageLevel() == NOTE && "IMPORTANCE_INDEX".equals(type(message)));
+            // the check with both classes and the check with the first class
+            assertThat(messages(schema, query)).as(query.name()).filteredOn(message -> (NS + "q").equals(message.getEntity())).hasSizeGreaterThanOrEqualTo(2);
+        }
+    }
+
     @ParameterizedTest
     @EnumSource(SchemaExtractorQueries.class)
     @EnabledIfSystemProperty(named = "messages.exhaustive", matches = "true")
@@ -526,6 +544,29 @@ class SchemaExtractorMessageModelTest {
         Property link = data.createProperty(NS + "link");
         for (int i = 0; i < BIG_SIZE; i++) {
             data.createResource(NS + "g" + i).addProperty(RDF.type, classBig).addProperty(big, "v" + i).addProperty(link, data.createResource(NS + "h" + i));
+        }
+    }
+
+    // S (s), X (x1..x4), Y (y1..y4), Z (x1, y1, z1): s -q-> every instance of X, Y and Z, and every one of them -q-> s
+    private void addPrincipalClassData() {
+        Resource classS = data.createResource(NS + "S");
+        Resource classX = data.createResource(NS + "X");
+        Resource classY = data.createResource(NS + "Y");
+        Resource classZ = data.createResource(NS + "Z");
+        Property q = data.createProperty(NS + "q");
+        Resource s = data.createResource(NS + "s").addProperty(RDF.type, classS);
+        List<Resource> instances = new ArrayList<>();
+        for (int i = 1; i <= 4; i++) {
+            instances.add(data.createResource(NS + "x" + i).addProperty(RDF.type, classX));
+            instances.add(data.createResource(NS + "y" + i).addProperty(RDF.type, classY));
+        }
+        instances.add(data.createResource(NS + "z1"));
+        for (String inZ : List.of("x1", "y1", "z1")) {
+            data.createResource(NS + inZ).addProperty(RDF.type, classZ);
+        }
+        for (Resource instance : instances) {
+            s.addProperty(q, instance);
+            instance.addProperty(q, s);
         }
     }
 

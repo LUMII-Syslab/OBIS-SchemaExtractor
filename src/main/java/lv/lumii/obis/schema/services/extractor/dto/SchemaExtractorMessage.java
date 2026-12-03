@@ -12,7 +12,7 @@ public class SchemaExtractorMessage {
     // which part of the extraction the message is about
     public enum FunctionalityType {
         STRUCT, DISTINCT, COUNT, STRUCT_SUB, BLANKS, STRUCT_URL_LITERAL, STRUCT_INSTANCE, STRUCT_PP, STRUCT_PAIRS,
-        CLOSED_SOURCE_TARGET, DATATYPE, DOMAIN_RANGE, CARDINALITY, INSTANCE_NAMESPACES, LABELS, INVALID_URI
+        CLOSED_SOURCE_TARGET, DATATYPE, DOMAIN_RANGE, IMPORTANCE_INDEX, CARDINALITY, INSTANCE_NAMESPACES, LABELS, INVALID_URI
     }
 
     private MessageLevel messageLevel;
