@@ -75,6 +75,7 @@ public class SchemaExtractorRequestDto {
     private Boolean calculateClosedClassSets;
     private CalculatePropertyFeatureMode calculateCardinalities;
     private Boolean estimateCardinalities;
+    private Boolean estimateClosedSourceTarget;
     private CalculatePropertyFeatureMode calculateDataTypes;
     private Long sampleLimitForDataTypeCalculation;
 
@@ -297,6 +298,11 @@ public class SchemaExtractorRequestDto {
     @Nonnull
     public Boolean getEstimateCardinalities() {
         return estimateCardinalities == null ? Boolean.FALSE : estimateCardinalities;
+    }
+
+    @Nonnull
+    public Boolean getEstimateClosedSourceTarget() {
+        return estimateClosedSourceTarget == null ? Boolean.FALSE : estimateClosedSourceTarget;
     }
 
     @Nonnull

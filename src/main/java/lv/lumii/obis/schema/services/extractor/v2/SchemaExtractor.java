@@ -71,8 +71,9 @@ public class SchemaExtractor {
     private static final List<Long> classPropertyLimits = List.of(1000L, 3000L, 10000L, 100000L, 1000000L, 10000000L);
     // properties and classes with at most this many distinct subjects/objects/instances are checked by their instances, if other checks fail
     private static final int SMALL_ENTITY_SIZE = 1000;
-    // a cardinality query failing after a longer run is taken as a sign of the cardinality 1 (only with estimateCardinalities)
-    private static final long CARDINALITY_ESTIMATE_FAILURE_SECONDS = 45;
+    // a query failing in every attempt after a longer run is taken as a sign that the checked assertion holds
+    // (the cardinality 1 with estimateCardinalities, a closed source / target with estimateClosedSourceTarget)
+    private static final long ESTIMATE_FAILURE_SECONDS = 45;
     // the class based checks are restricted to the properties not handled by the property based check, if there are not more of them than this
     private static final int MAX_RESIDUAL_PROPERTIES = 10;
 
@@ -2511,69 +2512,98 @@ public class SchemaExtractor {
         });
     }
 
+    // With estimateClosedSourceTarget, the failed closed source / target checks of one property (or property in a class context) give the asserted size -1
+    // (the closed source / target may be inferred), if no check found a counterexample and every failed query ran longer than ESTIMATE_FAILURE_SECONDS;
+    // their messages get the estimate text then. The closed mark itself stays false, so that the class context checks are still done.
+    @Nullable
+    private Integer finalizeClosedSourceTargetEstimate(@Nonnull List<SchemaExtractorMessage> failures, boolean canEstimate, boolean source) {
+        if (!canEstimate || failures.isEmpty()) {
+            return null;
+        }
+        String text = "The closed " + (source ? "source" : "target") + " assertion may be inferred based on the query failure";
+        failures.forEach(message -> message.setMessage(text));
+        return -1;
+    }
+
+    // A failed check or any found subject (also a blank node) means the domain is not closed.
     protected void determinePropertyClosedDomains(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request, int totalCountOfProperties) {
         log.info(request.getCorrelationId() + " - determinePropertyClosedDomains [" + property.getPropertyName() + "]");
 
-        // check if there is any triple with URI subject but without bound class - property level
+        property.setClosedSourceAssertedSize(null);
+        // check if there is any triple with a subject without bound class - property level
         if (property.getSourceClasses().isEmpty()) {
             property.setIsClosedDomain((property.getTripleCount() != null && property.getTripleCount() > 0) ? Boolean.FALSE : null);
         } else {
             property.setIsClosedDomain(Boolean.TRUE);
+            boolean canEstimate = request.getEstimateClosedSourceTarget();
+            List<SchemaExtractorMessage> failures = new ArrayList<>();
             for (String classificationProperty : request.getMainClassificationProperties()) {
                 SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(FIND_CLOSED_DOMAIN_FOR_PROPERTY.name()), FIND_CLOSED_DOMAIN_FOR_PROPERTY)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, classificationProperty)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
                 QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-                if (!queryResponse.getResults().isEmpty() && StringUtils.isNotEmpty(queryResponse.getResults().get(0).getValue(SPARQL_QUERY_BINDING_NAME_X))) {
+                if (queryResponse.hasErrors()) {
                     property.setIsClosedDomain(Boolean.FALSE);
+                    failures.add(addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CLOSED_SOURCE_TARGET,
+                            property.getPropertyName(), null, queryBuilder));
+                    canEstimate = canEstimate && failedAfterLongAttempts(queryResponse);
+                } else if (!queryResponse.getResults().isEmpty()) {
+                    property.setIsClosedDomain(Boolean.FALSE);
+                    canEstimate = false;
                     break;
-                } else if (queryResponse.hasErrors()) {
-                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CLOSED_SOURCE_TARGET,
-                            property.getPropertyName(), null, queryBuilder);
-                    if (queryResponse.getExecutionTime() > 45) {
-                        property.setClosedSourceAssertedSize(-1);
-                    }
                 }
             }
+            property.setClosedSourceAssertedSize(finalizeClosedSourceTargetEstimate(failures, canEstimate, true));
         }
     }
 
+    // A failed check or any found object (also a blank node) means the range is not closed.
     protected void determinePropertyClosedRanges(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request, int totalCountOfProperties) {
         log.info(request.getCorrelationId() + " - determinePropertyClosedRanges [" + property.getPropertyName() + "]");
 
-        // check if there is any triple with URI object but without bound class
+        property.setClosedTargetAssertedSize(null);
+        // check if there is any triple with a non-literal object without bound class
         if (property.getTargetClasses().isEmpty()) {
             property.setIsClosedRange((property.getObjectTripleCount() != null && property.getObjectTripleCount() != 0) ? Boolean.FALSE : null);
         } else {
             property.setIsClosedRange(Boolean.TRUE);
+            boolean canEstimate = request.getEstimateClosedSourceTarget();
+            List<SchemaExtractorMessage> failures = new ArrayList<>();
             for (String classificationProperty : request.getMainClassificationProperties()) {
                 SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(FIND_CLOSED_RANGE_FOR_PROPERTY.name()), FIND_CLOSED_RANGE_FOR_PROPERTY)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, classificationProperty)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
                 QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-                if (!queryResponse.getResults().isEmpty() && StringUtils.isNotEmpty(queryResponse.getResults().get(0).getValue(SPARQL_QUERY_BINDING_NAME_Y))) {
+                if (queryResponse.hasErrors()) {
                     property.setIsClosedRange(Boolean.FALSE);
+                    failures.add(addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CLOSED_SOURCE_TARGET,
+                            property.getPropertyName(), null, queryBuilder));
+                    canEstimate = canEstimate && failedAfterLongAttempts(queryResponse);
+                } else if (!queryResponse.getResults().isEmpty()) {
+                    property.setIsClosedRange(Boolean.FALSE);
+                    canEstimate = false;
                     break;
-                } else if (queryResponse.hasErrors()) {
-                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CLOSED_SOURCE_TARGET,
-                            property.getPropertyName(), null, queryBuilder);
-                    if (queryResponse.getExecutionTime() > 45) {
-                        property.setClosedTargetAssertedSize(-1);
-                    }
                 }
             }
+            property.setClosedTargetAssertedSize(finalizeClosedSourceTargetEstimate(failures, canEstimate, false));
         }
     }
 
     protected void determinePropertyClosedRangesOnSourceClassLevel(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request, int totalCountOfProperties) {
         log.info(request.getCorrelationId() + " - determinePropertyClosedRangesOnSourceClassLevel [" + property.getPropertyName() + "]");
 
-        // check if there is any triple with URI subject but without bound class - property source class level
+        // check if there is any triple with a non-literal object without bound class - property source class level
         if (isTrue(property.getIsClosedRange())) {
-            property.getSourceClasses().forEach(sourceClass -> sourceClass.setIsClosedRange(Boolean.TRUE));
+            property.getSourceClasses().forEach(sourceClass -> {
+                sourceClass.setIsClosedRange(Boolean.TRUE);
+                sourceClass.setClosedTargetAssertedSize(null);
+            });
         } else if (isTrue(request.getCalculateSourceAndTargetPairs())) {
             property.getSourceClasses().forEach(sourceClass -> {
                 sourceClass.setIsClosedRange(Boolean.TRUE);
+                sourceClass.setClosedTargetAssertedSize(null);
+                boolean canEstimate = request.getEstimateClosedSourceTarget();
+                List<SchemaExtractorMessage> failures = new ArrayList<>();
                 for (String classificationProperty : request.getMainClassificationProperties()) {
                     SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(FIND_CLOSED_RANGE_FOR_PROPERTY_AND_CLASS.name()), FIND_CLOSED_RANGE_FOR_PROPERTY_AND_CLASS)
                             .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, sourceClass.getClassName(), sourceClass.getIsLiteral())
@@ -2581,17 +2611,18 @@ public class SchemaExtractor {
                             .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_FOR_TARGET, classificationProperty)
                             .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
                     QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-                    if (!queryResponse.getResults().isEmpty() && StringUtils.isNotEmpty(queryResponse.getResults().get(0).getValue(SPARQL_QUERY_BINDING_NAME_Y))) {
+                    if (queryResponse.hasErrors()) {
                         sourceClass.setIsClosedRange(Boolean.FALSE);
+                        failures.add(addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CLOSED_SOURCE_TARGET,
+                                property.getPropertyName(), sourceClass.getClassName(), queryBuilder));
+                        canEstimate = canEstimate && failedAfterLongAttempts(queryResponse);
+                    } else if (!queryResponse.getResults().isEmpty()) {
+                        sourceClass.setIsClosedRange(Boolean.FALSE);
+                        canEstimate = false;
                         break;
-                    } else if (queryResponse.hasErrors()) {
-                        addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CLOSED_SOURCE_TARGET,
-                                property.getPropertyName(), null, queryBuilder);
-                        if (queryResponse.getExecutionTime() > 45) {
-                            sourceClass.setClosedTargetAssertedSize(-1);
-                        }
                     }
                 }
+                sourceClass.setClosedTargetAssertedSize(finalizeClosedSourceTargetEstimate(failures, canEstimate, false));
             });
         }
     }
@@ -2599,12 +2630,18 @@ public class SchemaExtractor {
     protected void determinePropertyClosedDomainsOnTargetClassLevel(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request, int totalCountOfProperties) {
         log.info(request.getCorrelationId() + " - determinePropertyClosedDomainsOnTargetClassLevel [" + property.getPropertyName() + "]");
 
-        // check if there is any triple with URI object but without bound class - property target class level
+        // check if there is any triple with a subject without bound class - property target class level
         if (isTrue(property.getIsClosedDomain())) {
-            property.getTargetClasses().forEach(targetClass -> targetClass.setIsClosedDomain(Boolean.TRUE));
+            property.getTargetClasses().forEach(targetClass -> {
+                targetClass.setIsClosedDomain(Boolean.TRUE);
+                targetClass.setClosedSourceAssertedSize(null);
+            });
         } else if (isTrue(request.getCalculateSourceAndTargetPairs())) {
             property.getTargetClasses().forEach(targetClass -> {
                 targetClass.setIsClosedDomain(Boolean.TRUE);
+                targetClass.setClosedSourceAssertedSize(null);
+                boolean canEstimate = request.getEstimateClosedSourceTarget();
+                List<SchemaExtractorMessage> failures = new ArrayList<>();
                 for (String classificationProperty : request.getMainClassificationProperties()) {
                     SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(FIND_CLOSED_DOMAIN_FOR_PROPERTY_AND_CLASS.name()), FIND_CLOSED_DOMAIN_FOR_PROPERTY_AND_CLASS)
                             .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL, targetClass.getClassName(), targetClass.getIsLiteral())
@@ -2612,17 +2649,18 @@ public class SchemaExtractor {
                             .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_FOR_SOURCE, classificationProperty)
                             .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
                     QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-                    if (!queryResponse.getResults().isEmpty() && StringUtils.isNotEmpty(queryResponse.getResults().get(0).getValue(SPARQL_QUERY_BINDING_NAME_X))) {
+                    if (queryResponse.hasErrors()) {
                         targetClass.setIsClosedDomain(Boolean.FALSE);
+                        failures.add(addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CLOSED_SOURCE_TARGET,
+                                property.getPropertyName(), targetClass.getClassName(), queryBuilder));
+                        canEstimate = canEstimate && failedAfterLongAttempts(queryResponse);
+                    } else if (!queryResponse.getResults().isEmpty()) {
+                        targetClass.setIsClosedDomain(Boolean.FALSE);
+                        canEstimate = false;
                         break;
-                    } else if (queryResponse.hasErrors()) {
-                        addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CLOSED_SOURCE_TARGET,
-                                property.getPropertyName(), null, queryBuilder);
-                        if (queryResponse.getExecutionTime() > 45) {
-                            targetClass.setClosedSourceAssertedSize(-1);
-                        }
                     }
                 }
+                targetClass.setClosedSourceAssertedSize(finalizeClosedSourceTargetEstimate(failures, canEstimate, true));
             });
         }
     }
@@ -3311,13 +3349,17 @@ public class SchemaExtractor {
         };
     }
 
+    // true if every failed attempt of the query was measured and ran longer than ESTIMATE_FAILURE_SECONDS
+    private static boolean failedAfterLongAttempts(@Nonnull QueryResponse queryResponse) {
+        Long shortestFailedAttempt = queryResponse.getShortestFailedAttemptDurationNanos();
+        return shortestFailedAttempt != null && shortestFailedAttempt > TimeUnit.SECONDS.toNanos(ESTIMATE_FAILURE_SECONDS);
+    }
+
     // Reports a failed cardinality query (with the class of a class context query as the related entity). With estimateCardinalities, a query whose
-    // every failed attempt ran longer than CARDINALITY_ESTIMATE_FAILURE_SECONDS is taken as a sign of the cardinality 1: returns true then.
+    // every failed attempt ran longer than ESTIMATE_FAILURE_SECONDS is taken as a sign of the cardinality 1: returns true then.
     private boolean reportCardinalityFailure(@Nonnull Schema schema, @Nonnull SchemaExtractorRequestDto request, @Nonnull String propertyName,
                                              @Nullable String contextClass, @Nonnull SparqlQueryBuilder queryBuilder, @Nonnull QueryResponse queryResponse) {
-        Long shortestFailedAttempt = queryResponse.getShortestFailedAttemptDurationNanos();
-        boolean estimated = request.getEstimateCardinalities() && shortestFailedAttempt != null
-                && shortestFailedAttempt > TimeUnit.SECONDS.toNanos(CARDINALITY_ESTIMATE_FAILURE_SECONDS);
+        boolean estimated = request.getEstimateCardinalities() && failedAfterLongAttempts(queryResponse);
         addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY, propertyName, contextClass, queryBuilder,
                 estimated ? "The cardinality has been set on the basis of the query failure" : null);
         return estimated;

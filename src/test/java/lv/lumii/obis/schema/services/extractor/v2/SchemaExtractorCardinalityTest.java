@@ -189,9 +189,10 @@ class SchemaExtractorCardinalityTest {
                 .hasSize(2).extracting(SchemaExtractorMessage::getMessage).containsOnly(estimated ? ESTIMATE_TEXT : null);
     }
 
-    // the attempt times scaled down (1 s = 10 ms): 5 s + 50 s, 50 s + 5 s and 50 s + 51 s
+    // the attempt times scaled down (1 s = 20 ms): 5 s + 50 s, 50 s + 5 s and 50 s + 51 s;
+    // the 900 ms between a short and a long attempt leave room for pauses of a loaded test JVM
     static Stream<Arguments> attemptPairs() {
-        return Stream.of(Arguments.of(50L, 500L), Arguments.of(500L, 50L), Arguments.of(500L, 510L));
+        return Stream.of(Arguments.of(100L, 1000L), Arguments.of(1000L, 100L), Arguments.of(1000L, 1020L));
     }
 
     @ParameterizedTest
@@ -199,8 +200,12 @@ class SchemaExtractorCardinalityTest {
     void retriedQueryKeepsItsShorterFailedAttempt(long firstAttemptMillis, long secondAttemptMillis) {
         endpoint.delaysWhen(text -> text.contains("FAIL_TWICE"), firstAttemptMillis, secondAttemptMillis);
         endpoint.failWhen(text -> text.contains("FAIL_TWICE"));
+        SparqlEndpointProcessor processor = new SparqlEndpointProcessor();
+        SchemaExtractorRequestDto request = request(true);
+        // a first query to the new endpoint, so that the measured attempts do not include setting up the connection
+        assertThat(processor.read(request, query("SELECT ?x WHERE { ?x ?p ?y } LIMIT 1")).hasErrors()).isFalse();
 
-        QueryResponse response = new SparqlEndpointProcessor().read(request(true), query("SELECT ?x WHERE { FILTER(\"FAIL_TWICE\" != \"\") ?x ?p ?y } LIMIT 1"));
+        QueryResponse response = processor.read(request, query("SELECT ?x WHERE { FILTER(\"FAIL_TWICE\" != \"\") ?x ?p ?y } LIMIT 1"));
 
         long shorter = Math.min(firstAttemptMillis, secondAttemptMillis);
         long longer = Math.max(firstAttemptMillis, secondAttemptMillis);

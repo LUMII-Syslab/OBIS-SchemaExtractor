@@ -159,6 +159,14 @@ calculateImportanceIndexes: "basic"
 # Allowed values: [true, false]
 calculateClosedClassSets: true
 
+# Description: If a closed source / target check fails after running longer than 45 seconds (in every attempt, for every classification property),
+# and no check found a counterexample, mark the closed source / target assertion as possibly inferred (asserted size -1 and a message text).
+# The closed mark itself stays false, so that the checks in a class context are still done. Configuration file only.
+# Required: false
+# Default: false
+# Allowed values: [true, false]
+estimateClosedSourceTarget: false
+
 # ------------------------------------------------------------
 # CARDINALITIES & DATA TYPES
 # ------------------------------------------------------------
