@@ -268,11 +268,10 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, classificationProperty)
                     .withContextParam("<classValuesClause>", scope);
             QueryResponse response = sparqlEndpointProcessor.read(request, query);
-            Map<String, Long> counts = isEmptyGroupedCountResult(response, "class") ? Collections.emptyMap()
-                    : readGroupedCounts(response, "class", row -> {
-                        String className = row.getValueFullName("class");
-                        return classNames.contains(className) ? className : null;
-                    }, true);
+            Map<String, Long> counts = readGroupedCounts(response, "class", row -> {
+                String className = row.getValueFullName("class");
+                return classNames.contains(className) ? className : null;
+            }, true);
             if (counts != null) {
                 classes.forEach(clazz -> clazz.setIncomingTripleCount(counts.getOrDefault(clazz.getFullName(), 0L)));
             } else {
@@ -741,7 +740,7 @@ public class SchemaExtractor {
                 continue;
             }
             if (counts != null) retainClassPropertyDiscoveryCounts(request, clazz, incoming, limit, counts);
-            if (response.getResults().isEmpty()) {
+            if (isEmptyGroupedResult(response, "property", counts != null)) {
                 addExtractionMessage(schema, incoming ? NOTE : MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT,
                         clazz.getFullName(), null, query, "Empty results found. Context: property retrieval via classes");
                 return Collections.emptySet();
@@ -1685,7 +1684,7 @@ public class SchemaExtractor {
                         : "Backup method for establishing " + side + " classes for a property without triple counts was not successful. Retrieval of " + side + " classes by other methods is in progress.";
                 addExtractionMessage(context.schema, withCounts ? NOTE : INFO, SchemaExtractorMessage.FunctionalityType.STRUCT, property.getPropertyName(), null, query, text);
             } else {
-                if (response.getResults().isEmpty()) context.propertyStates.get(property).emptyClassQuery = name;
+                if (isEmptyGroupedResult(response, "class", withCounts)) context.propertyStates.get(property).emptyClassQuery = name;
                 counts.forEach((clazz, count) -> recordClassPropertyRelation(context, clazz, property, count, null, withCounts, false));
             }
         }
@@ -2180,10 +2179,11 @@ public class SchemaExtractor {
         }
     }
 
-    // Parse grouped rows atomically so malformed counts never masquerade as zero or successful instance coverage.
+    // Normalize the empty COUNT representation before validating that every remaining row has its grouping key.
     private <K> Map<K, Long> readGroupedCounts(QueryResponse response, String binding, java.util.function.Function<QueryResult, K> key, boolean counted) {
         if (response.hasErrors()) return null;
         Map<K, Long> result = new LinkedHashMap<>();
+        if (isEmptyGroupedResult(response, binding, counted)) return result;
         for (QueryResult row : response.getResults()) {
             if (row.getValue(binding) == null) return null;
             K value = key.apply(row);
@@ -2200,9 +2200,12 @@ public class SchemaExtractor {
     }
 
     // Some endpoints represent empty grouped COUNT results with a zero-count row and an unbound grouping key.
-    private boolean isEmptyGroupedCountResult(QueryResponse response, String binding) {
-        if (response.hasErrors() || response.getResults().size() != 1) return false;
-        QueryResult row = response.getResults().get(0);
+    private boolean isEmptyGroupedResult(QueryResponse response, String binding, boolean counted) {
+        if (response.hasErrors()) return false;
+        List<QueryResult> rows = response.getResults();
+        if (rows.isEmpty()) return true;
+        if (!counted || rows.size() != 1) return false;
+        QueryResult row = rows.get(0);
         return row.getResultObject(binding) == null && Long.valueOf(0).equals(readNonNegativeCount(row.getValue("instances")));
     }
 
@@ -3848,7 +3851,6 @@ public class SchemaExtractor {
 
     private Map<String, Long> readPropertyRelationCounts(SchemaExtractorRequestDto request, Map<String, SchemaExtractorPropertyNodeInfo> properties,
                                                          QueryResponse response, String binding, boolean discoverNewProperties) {
-        if (isEmptyGroupedCountResult(response, binding)) return Collections.emptyMap();
         return readGroupedCounts(response, binding,
                 row -> propertyRelationCandidate(request, properties, row.getValue(binding), discoverNewProperties), true);
     }
