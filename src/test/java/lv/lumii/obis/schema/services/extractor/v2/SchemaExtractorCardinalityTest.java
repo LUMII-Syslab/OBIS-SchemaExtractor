@@ -40,6 +40,7 @@ import static org.assertj.core.api.Assertions.tuple;
  * Data: A (a1..a3) -p-> B (b1, b2), every a has one p and b1 has two p subjects; a1 -q-> b1, b2 (a2, a3 have no q).
  * A failed cardinality query gives a NOTE(CARDINALITY) message; the cardinality is set from the failure (1, assertion size -1) only with
  * estimateCardinalities and if every failed attempt took more than 45 seconds - such a duration is set by a processor wrapper in the tests.
+ * An estimated property level maximum (inverse maximum) is withdrawn by a counterexample of a source (target) class check (development-plus 78b128f).
  * With -Dcardinality.dump.dir=folder every scenario writes its cardinalities and messages to a file, so that two builds can be compared.
  */
 class SchemaExtractorCardinalityTest {
@@ -101,20 +102,25 @@ class SchemaExtractorCardinalityTest {
 
         Schema schema = run(query + "-" + estimate + "-" + longFailure, request, longFailure);
 
-        boolean estimated = estimate && longFailure;
         boolean classLevel = CLASS_LEVEL_QUERIES.contains(query);
         // the messages about p and q (rdf:type is a property too)
         List<SchemaExtractorMessage> messages = schema.getMessages().stream().filter(message -> query.equals(message.getQueryName()))
                 .filter(message -> message.getEntity().startsWith(NS)).toList();
-        assertThat(messages).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getFunctionalityType, SchemaExtractorMessage::getMessage)
-                .containsOnly(tuple(NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY, estimated ? ESTIMATE_TEXT : null));
         // a class context query names its class
         assertThat(messages).hasSize(2)
                 .allMatch(message -> classLevel == (message.getRelatedEntity() != null));
-        Integer failedMin = estimated ? 1 : 0;
-        Integer failedMax = estimated ? 1 : -1;
-        Integer size = estimated ? -1 : null;
         for (String name : List.of("p", "q")) {
+            // the class context checks find a counterexample to the property level maximum of q (a1 has two q values) and to the inverse maximum of p
+            // (b1 has two p subjects): such an estimate is withdrawn (development-plus 78b128f)
+            boolean withdrawn = ("FIND_PROPERTY_MAX_CARDINALITY".equals(query) && "q".equals(name))
+                    || ("FIND_INVERSE_PROPERTY_MAX_CARDINALITY".equals(query) && "p".equals(name));
+            boolean estimated = estimate && longFailure && !withdrawn;
+            assertThat(messages).filteredOn(message -> (NS + name).equals(message.getEntity()))
+                    .extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getFunctionalityType, SchemaExtractorMessage::getMessage)
+                    .containsExactly(tuple(NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY, estimated ? ESTIMATE_TEXT : null));
+            Integer failedMin = estimated ? 1 : 0;
+            Integer failedMax = estimated ? 1 : -1;
+            Integer size = estimated ? -1 : null;
             switch (query) {
                 case "FIND_PROPERTY_MIN_CARDINALITY" -> assertThat(source(schema, name))
                         .extracting(SchemaPropertyLinkedClassDetails::getMinCardinality, SchemaPropertyLinkedClassDetails::getMinCardinalityAssertionSize).containsExactly(failedMin, size);
@@ -220,6 +226,59 @@ class SchemaExtractorCardinalityTest {
 
     private static SparqlQueryBuilder query(String text) {
         return new SparqlQueryBuilder(text, SchemaExtractorQueries.FIND_PROPERTY_MAX_CARDINALITY);
+    }
+
+    // 78b128f: the withdrawal needs a successful class context check with a counterexample
+    @Test
+    void failedClassContextCheckDoesNotWithdrawThePropertyLevelEstimate() {
+        SchemaExtractorRequestDto request = request(true);
+        failQueries(request, "FIND_PROPERTY_MAX_CARDINALITY", "FIND_PROPERTY_MAX_CARDINALITY_FOR_SOURCE",
+                "FIND_INVERSE_PROPERTY_MAX_CARDINALITY", "FIND_INVERSE_PROPERTY_MAX_CARDINALITY_FOR_TARGET");
+
+        Schema schema = run("withdrawal-class-check-failed", request, true);
+
+        for (String name : List.of("p", "q")) {
+            assertThat(property(schema, name)).extracting(SchemaProperty::getMaxCardinality, SchemaProperty::getMaxCardinalityAssertionSize,
+                    SchemaProperty::getMaxInverseCardinality, SchemaProperty::getMaxInverseCardinalityAssertionSize).containsExactly(1, -1, 1, -1);
+            assertThat(source(schema, name)).extracting(SchemaPropertyLinkedClassDetails::getMaxCardinality, SchemaPropertyLinkedClassDetails::getMaxCardinalityAssertionSize)
+                    .containsExactly(1, -1);
+            assertThat(target(schema, name)).extracting(SchemaPropertyLinkedClassDetails::getMaxInverseCardinality,
+                    SchemaPropertyLinkedClassDetails::getMaxInverseCardinalityAssertionSize).containsExactly(1, -1);
+        }
+        assertThat(estimateMessages(schema, "FIND_PROPERTY_MAX_CARDINALITY")).containsExactlyInAnyOrder(NS + "p", NS + "q");
+        assertThat(estimateMessages(schema, "FIND_INVERSE_PROPERTY_MAX_CARDINALITY")).containsExactlyInAnyOrder(NS + "p", NS + "q");
+    }
+
+    // 78b128f: without the class context checks (propertyLevelOnly) nothing withdraws the estimate
+    @Test
+    void propertyLevelEstimateIsKeptWithoutClassContextChecks() {
+        SchemaExtractorRequestDto request = request(true);
+        request.setCalculateCardinalities(SchemaExtractorRequestDto.CalculatePropertyFeatureMode.propertyLevelOnly);
+        failQueries(request, "FIND_PROPERTY_MAX_CARDINALITY", "FIND_INVERSE_PROPERTY_MAX_CARDINALITY");
+
+        Schema schema = run("withdrawal-property-level-only", request, true);
+
+        for (String name : List.of("p", "q")) {
+            assertThat(property(schema, name)).extracting(SchemaProperty::getMaxCardinality, SchemaProperty::getMaxCardinalityAssertionSize,
+                    SchemaProperty::getMaxInverseCardinality, SchemaProperty::getMaxInverseCardinalityAssertionSize).containsExactly(1, -1, 1, -1);
+        }
+        assertThat(estimateMessages(schema, "FIND_PROPERTY_MAX_CARDINALITY")).containsExactlyInAnyOrder(NS + "p", NS + "q");
+        assertThat(estimateMessages(schema, "FIND_INVERSE_PROPERTY_MAX_CARDINALITY")).containsExactlyInAnyOrder(NS + "p", NS + "q");
+    }
+
+    // the given queries fail on the in-memory endpoint
+    private void failQueries(SchemaExtractorRequestDto request, String... queries) {
+        endpoint.failWhen(text -> text.contains("FAIL_"));
+        for (String query : queries) {
+            String template = SchemaExtractorQueries.valueOf(query).getSparqlQuery();
+            request.getQueries().put(query, template.replaceFirst("(?i)WHERE\\s*\\{", "WHERE { FILTER(\"FAIL_" + query + "\" != \"\") "));
+        }
+    }
+
+    // the properties (of the test namespace) whose failure message of the query has the estimate text
+    private static List<String> estimateMessages(Schema schema, String query) {
+        return schema.getMessages().stream().filter(message -> query.equals(message.getQueryName()) && message.getEntity().startsWith(NS))
+                .filter(message -> ESTIMATE_TEXT.equals(message.getMessage())).map(SchemaExtractorMessage::getEntity).toList();
     }
 
     private Schema run(String scenario, SchemaExtractorRequestDto request, boolean longFailures) {

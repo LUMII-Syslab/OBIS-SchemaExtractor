@@ -189,6 +189,7 @@ calculateCardinalities: "propertyLevelAndClassContext"
 
 # Description: If a cardinality query fails after running longer than 45 seconds (in every attempt), take it as a sign that the cardinality
 # assertion holds and set the cardinality 1 (with the assertion size -1). Otherwise a failed query gives the default cardinality (no assertion).
+# An estimated property level maximum (inverse maximum) is withdrawn if the class context check of a source (target) class finds a counterexample.
 # Configuration file only.
 # Required: false
 # Default: false

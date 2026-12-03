@@ -74,6 +74,8 @@ public class SchemaExtractor {
     // a query failing in every attempt after a longer run is taken as a sign that the checked assertion holds
     // (the cardinality 1 with estimateCardinalities, a closed source / target with estimateClosedSourceTarget, a domain / range with estimateDomainRange)
     private static final long ESTIMATE_FAILURE_SECONDS = 45;
+    // the message text of a cardinality set from a failed query (withdrawn by a class level counterexample, see clearCardinalityInferenceText)
+    private static final String CARDINALITY_ESTIMATE_TEXT = "The cardinality has been set on the basis of the query failure";
     // the class based checks are restricted to the properties not handled by the property based check, if there are not more of them than this
     private static final int MAX_RESIDUAL_PROPERTIES = 10;
 
@@ -3366,8 +3368,23 @@ public class SchemaExtractor {
                                              @Nullable String contextClass, @Nonnull SparqlQueryBuilder queryBuilder, @Nonnull QueryResponse queryResponse) {
         boolean estimated = request.getEstimateCardinalities() && failedAfterLongAttempts(queryResponse);
         addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY, propertyName, contextClass, queryBuilder,
-                estimated ? "The cardinality has been set on the basis of the query failure" : null);
+                estimated ? CARDINALITY_ESTIMATE_TEXT : null);
         return estimated;
+    }
+
+    // A withdrawn property level estimate: removes the estimate text from the latest failure message of the property level query (the NOTE stays).
+    private static void clearCardinalityInferenceText(@Nonnull Schema schema, @Nonnull String propertyName, @Nonnull SchemaExtractorQueries query) {
+        List<SchemaExtractorMessage> messages = schema.getMessages();
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            SchemaExtractorMessage message = messages.get(i);
+            if (message.getMessageLevel() == NOTE && message.getFunctionalityType() == SchemaExtractorMessage.FunctionalityType.CARDINALITY
+                    && propertyName.equals(message.getEntity()) && message.getRelatedEntity() == null && query.name().equals(message.getQueryName())) {
+                if (CARDINALITY_ESTIMATE_TEXT.equals(message.getMessage())) {
+                    message.setMessage(null);
+                }
+                return;
+            }
+        }
     }
 
     protected void determinePropertySourceMinCardinality(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property,
@@ -3422,6 +3439,13 @@ public class SchemaExtractor {
             } else {
                 sourceClass.setMaxCardinality(queryResponse.getResults().isEmpty() ? 1 : DEFAULT_MAX_CARDINALITY);
                 sourceClass.setMaxCardinalityAssertionSize(null);
+                // a subject of the source class with two values is also a counterexample to the estimated property level maximum
+                if (!queryResponse.getResults().isEmpty() && Integer.valueOf(1).equals(property.getMaxCardinality())
+                        && Integer.valueOf(-1).equals(property.getMaxCardinalityAssertionSize())) {
+                    property.setMaxCardinality(DEFAULT_MAX_CARDINALITY);
+                    property.setMaxCardinalityAssertionSize(null);
+                    clearCardinalityInferenceText(schema, property.getPropertyName(), FIND_PROPERTY_MAX_CARDINALITY);
+                }
             }
         });
     }
@@ -3458,6 +3482,13 @@ public class SchemaExtractor {
             } else {
                 targetClass.setMaxInverseCardinality(queryResponse.getResults().isEmpty() ? 1 : DEFAULT_MAX_CARDINALITY);
                 targetClass.setMaxInverseCardinalityAssertionSize(null);
+                // an object of the target class with two subjects is also a counterexample to the estimated property level inverse maximum
+                if (!queryResponse.getResults().isEmpty() && Integer.valueOf(1).equals(property.getMaxInverseCardinality())
+                        && Integer.valueOf(-1).equals(property.getMaxInverseCardinalityAssertionSize())) {
+                    property.setMaxInverseCardinality(DEFAULT_MAX_CARDINALITY);
+                    property.setMaxInverseCardinalityAssertionSize(null);
+                    clearCardinalityInferenceText(schema, property.getPropertyName(), FIND_INVERSE_PROPERTY_MAX_CARDINALITY);
+                }
             }
         });
     }
