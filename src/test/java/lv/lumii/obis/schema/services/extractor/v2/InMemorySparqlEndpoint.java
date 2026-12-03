@@ -38,6 +38,7 @@ public class InMemorySparqlEndpoint implements AutoCloseable {
     private final List<String> executedQueries = Collections.synchronizedList(new ArrayList<>());
     private final Map<Predicate<String>, Long> delays = new LinkedHashMap<>();
     private final List<Predicate<String>> failingOnceQueries = new ArrayList<>();
+    private final Map<Predicate<String>, List<Long>> successiveDelays = new LinkedHashMap<>();
 
     public InMemorySparqlEndpoint(Model model) throws IOException {
         this.model = model;
@@ -67,6 +68,16 @@ public class InMemorySparqlEndpoint implements AutoCloseable {
         return this;
     }
 
+    // successive matching queries are answered (or fail) after the successive given times; the last time stays for the further ones
+    public InMemorySparqlEndpoint delaysWhen(Predicate<String> query, long... millis) {
+        List<Long> times = new ArrayList<>();
+        for (long time : millis) {
+            times.add(time);
+        }
+        successiveDelays.put(query, times);
+        return this;
+    }
+
     public InMemorySparqlEndpoint respondWhen(Predicate<String> query, String sparqlJsonResponse) {
         fixedResponses.put(query, sparqlJsonResponse);
         return this;
@@ -90,6 +101,12 @@ public class InMemorySparqlEndpoint implements AutoCloseable {
                 for (Map.Entry<Predicate<String>, Long> delay : delays.entrySet()) {
                     if (delay.getKey().test(query)) {
                         Thread.sleep(delay.getValue());
+                    }
+                }
+                for (Map.Entry<Predicate<String>, List<Long>> delay : successiveDelays.entrySet()) {
+                    if (delay.getKey().test(query)) {
+                        List<Long> times = delay.getValue();
+                        Thread.sleep(times.size() > 1 ? times.remove(0) : times.get(0));
                     }
                 }
                 Predicate<String> failingOnce = failingOnceQueries.stream().filter(rule -> rule.test(query)).findFirst().orElse(null);

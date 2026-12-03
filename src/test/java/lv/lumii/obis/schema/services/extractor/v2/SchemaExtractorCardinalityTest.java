@@ -164,26 +164,85 @@ class SchemaExtractorCardinalityTest {
         assertThat(response.getShortestFailedAttemptDurationNanos()).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(200));
     }
 
+    // the shortest failed attempt (attempts 5 s + 50 s give 5 s, 50 s + 51 s give 50 s) must be longer than 45 s; exactly 45 s is an ordinary failure
+    static Stream<Arguments> failureDurations() {
+        return Stream.of(Arguments.of(5_000L, false), Arguments.of(44_900L, false), Arguments.of(45_000L, false), Arguments.of(45_100L, true),
+                Arguments.of(50_000L, true));
+    }
+
+    @ParameterizedTest
+    @MethodSource("failureDurations")
+    void cardinalityIsEstimatedOnlyAfterAFailureLongerThan45Seconds(long shortestFailedAttemptMillis, boolean estimated) {
+        String query = "FIND_PROPERTY_MAX_CARDINALITY_FOR_SOURCE";
+        endpoint.failWhen(text -> text.contains("FAIL_" + query));
+        SchemaExtractorRequestDto request = request(true);
+        String template = SchemaExtractorQueries.valueOf(query).getSparqlQuery();
+        request.getQueries().put(query, template.replaceFirst("(?i)WHERE\\s*\\{", "WHERE { FILTER(\"FAIL_" + query + "\" != \"\") "));
+
+        Schema schema = run(query + "-after-" + shortestFailedAttemptMillis + "ms", request, TimeUnit.MILLISECONDS.toNanos(shortestFailedAttemptMillis));
+
+        for (String name : List.of("p", "q")) {
+            assertThat(source(schema, name)).extracting(SchemaPropertyLinkedClassDetails::getMaxCardinality, SchemaPropertyLinkedClassDetails::getMaxCardinalityAssertionSize)
+                    .containsExactly(estimated ? 1 : -1, estimated ? -1 : null);
+        }
+        assertThat(schema.getMessages()).filteredOn(message -> query.equals(message.getQueryName()) && message.getEntity().startsWith(NS))
+                .hasSize(2).extracting(SchemaExtractorMessage::getMessage).containsOnly(estimated ? ESTIMATE_TEXT : null);
+    }
+
+    // the attempt times scaled down (1 s = 10 ms): 5 s + 50 s, 50 s + 5 s and 50 s + 51 s
+    static Stream<Arguments> attemptPairs() {
+        return Stream.of(Arguments.of(50L, 500L), Arguments.of(500L, 50L), Arguments.of(500L, 510L));
+    }
+
+    @ParameterizedTest
+    @MethodSource("attemptPairs")
+    void retriedQueryKeepsItsShorterFailedAttempt(long firstAttemptMillis, long secondAttemptMillis) {
+        endpoint.delaysWhen(text -> text.contains("FAIL_TWICE"), firstAttemptMillis, secondAttemptMillis);
+        endpoint.failWhen(text -> text.contains("FAIL_TWICE"));
+
+        QueryResponse response = new SparqlEndpointProcessor().read(request(true), query("SELECT ?x WHERE { FILTER(\"FAIL_TWICE\" != \"\") ?x ?p ?y } LIMIT 1"));
+
+        long shorter = Math.min(firstAttemptMillis, secondAttemptMillis);
+        long longer = Math.max(firstAttemptMillis, secondAttemptMillis);
+        assertThat(endpoint.getExecutedQueries()).filteredOn(text -> text.contains("FAIL_TWICE")).hasSize(2);
+        assertThat(response.hasErrors()).isTrue();
+        assertThat(response.getShortestFailedAttemptDurationNanos()).isGreaterThanOrEqualTo(TimeUnit.MILLISECONDS.toNanos(shorter));
+        if (longer - shorter > 100) {
+            // the longer attempt is not the one kept
+            assertThat(response.getShortestFailedAttemptDurationNanos()).isLessThan(TimeUnit.MILLISECONDS.toNanos(longer));
+        }
+    }
+
     private static SparqlQueryBuilder query(String text) {
         return new SparqlQueryBuilder(text, SchemaExtractorQueries.FIND_PROPERTY_MAX_CARDINALITY);
     }
 
     private Schema run(String scenario, SchemaExtractorRequestDto request, boolean longFailures) {
+        return run(scenario, request, longFailures ? Long.valueOf(TimeUnit.SECONDS.toNanos(46)) : null);
+    }
+
+    private Schema run(String scenario, SchemaExtractorRequestDto request, Long failedAttemptNanos) {
         SchemaExtractor extractor = new SchemaExtractor();
-        extractor.setSparqlEndpointProcessor(longFailures ? new LongFailureProcessor() : new SparqlEndpointProcessor());
+        extractor.setSparqlEndpointProcessor(failedAttemptNanos != null ? new FailureDurationProcessor(failedAttemptNanos) : new SparqlEndpointProcessor());
         extractor.setObjectConversionService(new ObjectConversionService());
         Schema schema = extractor.extractSchema(request);
         dump(scenario, schema);
         return schema;
     }
 
-    // every failed attempt of a failed cardinality query took 46 seconds
-    private static class LongFailureProcessor extends SparqlEndpointProcessor {
+    // the shortest failed attempt of a failed cardinality query took the given time
+    private static class FailureDurationProcessor extends SparqlEndpointProcessor {
+        private final long failedAttemptNanos;
+
+        FailureDurationProcessor(long failedAttemptNanos) {
+            this.failedAttemptNanos = failedAttemptNanos;
+        }
+
         @Override
         public QueryResponse read(SchemaExtractorRequestDto request, SparqlQueryBuilder queryBuilder) {
             QueryResponse response = super.read(request, queryBuilder);
             if (response.hasErrors() && queryBuilder.getQueryName().contains("CARDINALITY")) {
-                response.setShortestFailedAttemptDurationNanos(TimeUnit.SECONDS.toNanos(46));
+                response.setShortestFailedAttemptDurationNanos(failedAttemptNanos);
             }
             return response;
         }
