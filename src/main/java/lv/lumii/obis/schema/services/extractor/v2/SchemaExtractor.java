@@ -72,7 +72,7 @@ public class SchemaExtractor {
     // properties and classes with at most this many distinct subjects/objects/instances are checked by their instances, if other checks fail
     private static final int SMALL_ENTITY_SIZE = 1000;
     // a query failing in every attempt after a longer run is taken as a sign that the checked assertion holds
-    // (the cardinality 1 with estimateCardinalities, a closed source / target with estimateClosedSourceTarget)
+    // (the cardinality 1 with estimateCardinalities, a closed source / target with estimateClosedSourceTarget, a domain / range with estimateDomainRange)
     private static final long ESTIMATE_FAILURE_SECONDS = 45;
     // the class based checks are restricted to the properties not handled by the property based check, if there are not more of them than this
     private static final int MAX_RESIDUAL_PROPERTIES = 10;
@@ -1992,6 +1992,8 @@ public class SchemaExtractor {
     protected void determinePropertySourceDataTripleCount(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request, int totalCountOfProperties) {
         log.info(request.getCorrelationId() + " - determineDataTripleCountForAllPropertySources [" + property.getPropertyName() + "]");
 
+        property.getSourceClasses().forEach(sourceClass -> sourceClass.setLiteralObjectsKnown(false));
+
         // get count of literal values for the specific property and for all source classes
         boolean found = determineDataTripleCountForAllPropertySources(schema, property, request, totalCountOfProperties);
         if (found) return;
@@ -2021,6 +2023,9 @@ public class SchemaExtractor {
                     if (!checkQueryResponse.hasErrors()) {
                         if (checkQueryResponse.getResults().isEmpty()) {
                             sourceClass.setDataTripleCount(0L);
+                        } else {
+                            // found, not counted: no range estimate in the context of this source class (see hasKnownLiteralObjects)
+                            sourceClass.setLiteralObjectsKnown(true);
                         }
                     } else {
                         addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_URL_LITERAL,
@@ -3479,6 +3484,13 @@ public class SchemaExtractor {
 
     protected void determineDomainsAndRanges(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull List<SchemaClass> classes,
                                              @Nonnull SchemaExtractorRequestDto request, int totalCountOfProperties) {
+        // the domain / range estimates (asserted size -1) are set by the checks below (see determinePropertyDomainOrRange)
+        property.getSourceClasses().forEach(link -> link.setPrincipalAssertedSize(null));
+        property.getTargetClasses().forEach(link -> link.setPrincipalAssertedSize(null));
+        property.getSourceAndTargetPairs().forEach(pair -> {
+            pair.setSourcePrincipalAssertedSize(null);
+            pair.setTargetPrincipalAssertedSize(null);
+        });
 
         log.info(request.getCorrelationId() + " - determineDomainForProperty [" + property.getPropertyName() + "]");
         SchemaExtractorPropertyLinkedClassInfo domainClass = determinePropertyDomainOrRange(schema, property,
@@ -3583,6 +3595,7 @@ public class SchemaExtractor {
         if (currentClass == null) {
             return null;
         }
+        int messageStart = schema.getMessages().size();
         boolean isApplicable = false;
 
         switch (linkedClassType) {
@@ -3605,6 +3618,17 @@ public class SchemaExtractor {
             default:
                 break;
         }
+        boolean domain = isDomainCheck(linkedClassType);
+        SchemaExtractorClassNodeInfo contextClass = domainRangeContextClass(linkedClassType, sourceClass, targetClass);
+        // a literal object is outside of any class: no range estimate, if the property (the source class in a class pair check) has literal objects
+        if (!domain && Integer.valueOf(-1).equals(currentClass.getTargetPrincipalAssertedSize()) && hasKnownLiteralObjects(property, contextClass)) {
+            currentClass.setTargetPrincipalAssertedSize(null);
+            if (schema.getMessages().size() > messageStart) {
+                schema.getMessages().get(messageStart).setMessage(null);
+            }
+        }
+        retractDomainRangeEstimates(schema, property, currentClass, linkedClassType, sourceClass, targetClass);
+        mapDomainRangeAssertion(property, currentClass, domain, contextClass);
         if (isApplicable) {
             return currentClass;
         }
@@ -3613,84 +3637,202 @@ public class SchemaExtractor {
 
     protected boolean checkDomainClass(@Nonnull Schema schema, @Nonnull String propertyName, @Nonnull SchemaExtractorPropertyLinkedClassInfo potentialDomain,
                                        @Nonnull SchemaExtractorRequestDto request, int totalCountOfProperties) {
-        boolean isDomainClass;
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_DOMAIN_FOR_PROPERTY.name()), CHECK_DOMAIN_FOR_PROPERTY)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, potentialDomain.getClassName(), potentialDomain.getIsLiteral())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, potentialDomain.getClassificationProperty())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false);
-        QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-        if (queryResponse.hasErrors()) {
-            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
-                    propertyName, null, queryBuilder);
-            if (queryResponse.getExecutionTime() > 45) {
-                potentialDomain.setSourcePrincipalAssertedSize(-1);
-            }
-        }
-        isDomainClass = !queryResponse.hasErrors() && queryResponse.getResults().isEmpty();
-        return isDomainClass;
+        return readDomainRangeCheck(schema, propertyName, potentialDomain, request, null, queryBuilder, true);
     }
 
     protected boolean checkRangeClass(@Nonnull Schema schema, @Nonnull String propertyName, @Nonnull SchemaExtractorPropertyLinkedClassInfo potentialRange,
                                       @Nonnull SchemaExtractorRequestDto request, int totalCountOfProperties) {
-        boolean isRangeClass;
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_RANGE_FOR_PROPERTY.name()), CHECK_RANGE_FOR_PROPERTY)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL, potentialRange.getClassName(), potentialRange.getIsLiteral())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, potentialRange.getClassificationProperty())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false);
-        QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-        if (queryResponse.hasErrors()) {
-            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
-                    propertyName, null, queryBuilder);
-            if (queryResponse.getExecutionTime() > 45) {
-                potentialRange.setTargetPrincipalAssertedSize(-1);
-            }
-        }
-        isRangeClass = !queryResponse.hasErrors() && queryResponse.getResults().isEmpty();
-        return isRangeClass;
+        return readDomainRangeCheck(schema, propertyName, potentialRange, request, null, queryBuilder, false);
     }
 
     protected boolean checkRangeForSource(@Nonnull Schema schema, @Nonnull String propertyName, @Nonnull SchemaExtractorClassNodeInfo sourceClass,
                                           @Nonnull SchemaExtractorPropertyLinkedClassInfo potentialRange,
                                           @Nonnull SchemaExtractorRequestDto request, int totalCountOfProperties) {
-        boolean isRangeClass;
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_RANGE_FOR_PAIR_SOURCE.name()), CHECK_RANGE_FOR_PAIR_SOURCE)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, sourceClass.getClassName(), sourceClass.getIsLiteral())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL, potentialRange.getClassName(), potentialRange.getIsLiteral())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_FOR_SOURCE, sourceClass.getClassificationProperty())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_FOR_TARGET, potentialRange.getClassificationProperty())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false);
-        QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-        if (queryResponse.hasErrors()) {
-            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
-                    propertyName, null, queryBuilder);
-            if (queryResponse.getExecutionTime() > 45) {
-                potentialRange.setTargetPrincipalAssertedSize(-1);
-            }
-        }
-        isRangeClass = !queryResponse.hasErrors() && queryResponse.getResults().isEmpty();
-        return isRangeClass;
+        return readDomainRangeCheck(schema, propertyName, potentialRange, request, sourceClass.getClassName(), queryBuilder, false);
     }
 
     protected boolean checkDomainForTarget(@Nonnull Schema schema, @Nonnull String propertyName, @Nonnull SchemaExtractorClassNodeInfo targetClass,
                                            @Nonnull SchemaExtractorPropertyLinkedClassInfo potentialDomain,
                                            @Nonnull SchemaExtractorRequestDto request, int totalCountOfProperties) {
-        boolean isDomainClass;
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_DOMAIN_FOR_PAIR_TARGET.name()), CHECK_DOMAIN_FOR_PAIR_TARGET)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, potentialDomain.getClassName(), potentialDomain.getIsLiteral())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL, targetClass.getClassName(), targetClass.getIsLiteral())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_FOR_SOURCE, potentialDomain.getClassificationProperty())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_FOR_TARGET, targetClass.getClassificationProperty())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false);
+        return readDomainRangeCheck(schema, propertyName, potentialDomain, request, targetClass.getClassName(), queryBuilder, true);
+    }
+
+    // A domain / range check: true only if the query succeeded without rows. A failure gives a NOTE (related entity: the checked class, or the fixed
+    // class of a class pair check); with estimateDomainRange and if every failed attempt ran longer than ESTIMATE_FAILURE_SECONDS, the candidate
+    // gets the asserted size -1 (the domain / range may be inferred) and the message the estimate text. A found row (a subject / object outside
+    // of the candidate class) is kept as the witness of the candidate (see retractDomainRangeEstimates).
+    private boolean readDomainRangeCheck(@Nonnull Schema schema, @Nonnull String propertyName, @Nonnull SchemaExtractorPropertyLinkedClassInfo candidate,
+                                         @Nonnull SchemaExtractorRequestDto request, @Nullable String contextClass, @Nonnull SparqlQueryBuilder queryBuilder,
+                                         boolean domain) {
+        candidate.setPrincipalWitnessClassificationProperty(null);
+        candidate.setPrincipalWitnessClasses(null);
+        setDomainRangeAssertedSize(candidate, domain, null);
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
         if (queryResponse.hasErrors()) {
+            boolean estimated = request.getEstimateDomainRange() && failedAfterLongAttempts(queryResponse);
+            setDomainRangeAssertedSize(candidate, domain, estimated ? Integer.valueOf(-1) : null);
             addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DOMAIN_RANGE,
-                    propertyName, null, queryBuilder);
-            if (queryResponse.getExecutionTime() > 45) {
-                potentialDomain.setSourcePrincipalAssertedSize(-1);
+                    propertyName, contextClass == null ? candidate.getClassName() : contextClass, queryBuilder,
+                    estimated ? "The " + (domain ? "domain" : "range") + " assertion may be inferred based on the query failure" : null);
+            return false;
+        }
+        if (!queryResponse.getResults().isEmpty()) {
+            candidate.setPrincipalWitnessClassificationProperty(candidate.getClassificationProperty());
+            candidate.setPrincipalWitnessClasses(List.of(candidate.getClassName()));
+            return false;
+        }
+        return true;
+    }
+
+    private static void setDomainRangeAssertedSize(@Nonnull SchemaExtractorPropertyLinkedClassInfo candidate, boolean domain, @Nullable Integer assertedSize) {
+        if (domain) {
+            candidate.setSourcePrincipalAssertedSize(assertedSize);
+        } else {
+            candidate.setTargetPrincipalAssertedSize(assertedSize);
+        }
+    }
+
+    // a domain is checked for the property (SOURCE) and for the sources of a fixed target class (PAIR_TARGET), a range for TARGET and PAIR_SOURCE
+    private static boolean isDomainCheck(@Nonnull LinkedClassType linkedClassType) {
+        return linkedClassType == LinkedClassType.SOURCE || linkedClassType == LinkedClassType.PAIR_TARGET;
+    }
+
+    // the fixed class of a class pair check, null for a property level check
+    @Nullable
+    private static SchemaExtractorClassNodeInfo domainRangeContextClass(@Nonnull LinkedClassType linkedClassType, @Nullable SchemaExtractorClassNodeInfo sourceClass,
+                                                                        @Nullable SchemaExtractorClassNodeInfo targetClass) {
+        switch (linkedClassType) {
+            case PAIR_SOURCE:
+                return sourceClass;
+            case PAIR_TARGET:
+                return targetClass;
+            default:
+                return null;
+        }
+    }
+
+    // true if the property (the source class, if given) has literal objects: counted, or found but not counted
+    // (the property data triple count -1, or literalObjectsKnown of a source class)
+    private static boolean hasKnownLiteralObjects(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable SchemaExtractorClassNodeInfo sourceClass) {
+        if (sourceClass != null) {
+            return sourceClass.isLiteralObjectsKnown() || isNonZero(sourceClass.getDataTripleCount());
+        }
+        if (isNonZero(property.getDataTripleCount())) {
+            return true;
+        }
+        for (SchemaExtractorClassNodeInfo propertySourceClass : property.getSourceClasses()) {
+            if (propertySourceClass.isLiteralObjectsKnown() || isNonZero(propertySourceClass.getDataTripleCount())) {
+                return true;
             }
         }
-        isDomainClass = !queryResponse.hasErrors() && queryResponse.getResults().isEmpty();
-        return isDomainClass;
+        return false;
+    }
+
+    private static boolean isNonZero(@Nullable Long count) {
+        return count != null && count != 0;
+    }
+
+    // The asserted size of the checked candidate (null, or the estimate -1) is given to the class of the property (a property level check),
+    // or to the class pairs of the candidate with the fixed class (a class pair check)
+    private void mapDomainRangeAssertion(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyLinkedClassInfo candidate,
+                                         boolean domain, @Nullable SchemaExtractorClassNodeInfo contextClass) {
+        Integer assertedSize = domain ? candidate.getSourcePrincipalAssertedSize() : candidate.getTargetPrincipalAssertedSize();
+        if (contextClass == null) {
+            for (SchemaExtractorClassNodeInfo linkedClass : domain ? property.getSourceClasses() : property.getTargetClasses()) {
+                if (Objects.equals(linkedClass.getClassName(), candidate.getClassName())
+                        && Objects.equals(linkedClass.getClassificationProperty(), candidate.getClassificationProperty())) {
+                    linkedClass.setPrincipalAssertedSize(assertedSize);
+                }
+            }
+            return;
+        }
+        for (SchemaExtractorSourceTargetInfo pair : property.getSourceAndTargetPairs()) {
+            if (isPairOfContextClass(pair, domain, contextClass)
+                    && Objects.equals(domain ? pair.getSourceClass() : pair.getTargetClass(), candidate.getClassName())
+                    && Objects.equals(domain ? pair.getClassificationPropertyForSource() : pair.getClassificationPropertyForTarget(), candidate.getClassificationProperty())) {
+                if (domain) {
+                    pair.setSourcePrincipalAssertedSize(assertedSize);
+                } else {
+                    pair.setTargetPrincipalAssertedSize(assertedSize);
+                }
+            }
+        }
+    }
+
+    // true if the fixed class of the pair (the target for a domain, the source for a range) is the context class
+    private static boolean isPairOfContextClass(@Nonnull SchemaExtractorSourceTargetInfo pair, boolean domain, @Nonnull SchemaExtractorClassNodeInfo contextClass) {
+        return Objects.equals(domain ? pair.getTargetClass() : pair.getSourceClass(), contextClass.getClassName())
+                && Objects.equals(domain ? pair.getClassificationPropertyForTarget() : pair.getClassificationPropertyForSource(), contextClass.getClassificationProperty());
+    }
+
+    // A counterexample found by a successful domain / range or importance index check of the candidate (its witness: a subject / object outside of
+    // the compared classes, by the classification property) withdraws the domain / range estimates (asserted size -1) made for the compared classes
+    // earlier for this property: the property level estimates, and the class pair estimates with the same fixed class. The estimate text is removed
+    // from their messages. The witness is cleared.
+    private void retractDomainRangeEstimates(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyLinkedClassInfo candidate,
+                                             @Nonnull LinkedClassType linkedClassType, @Nullable SchemaExtractorClassNodeInfo sourceClass,
+                                             @Nullable SchemaExtractorClassNodeInfo targetClass) {
+        String classificationProperty = candidate.getPrincipalWitnessClassificationProperty();
+        List<String> comparedClasses = candidate.getPrincipalWitnessClasses();
+        candidate.setPrincipalWitnessClassificationProperty(null);
+        candidate.setPrincipalWitnessClasses(null);
+        if (comparedClasses == null) {
+            return;
+        }
+        boolean domain = isDomainCheck(linkedClassType);
+        for (SchemaExtractorClassNodeInfo linkedClass : domain ? property.getSourceClasses() : property.getTargetClasses()) {
+            if (Integer.valueOf(-1).equals(linkedClass.getPrincipalAssertedSize()) && comparedClasses.contains(linkedClass.getClassName())
+                    && Objects.equals(linkedClass.getClassificationProperty(), classificationProperty)) {
+                linkedClass.setPrincipalAssertedSize(null);
+                removeDomainRangeEstimateText(schema, domain ? CHECK_DOMAIN_FOR_PROPERTY : CHECK_RANGE_FOR_PROPERTY, property.getPropertyName(), linkedClass.getClassName());
+            }
+        }
+        SchemaExtractorClassNodeInfo contextClass = domainRangeContextClass(linkedClassType, sourceClass, targetClass);
+        if (contextClass == null) {
+            return;
+        }
+        for (SchemaExtractorSourceTargetInfo pair : property.getSourceAndTargetPairs()) {
+            Integer assertedSize = domain ? pair.getSourcePrincipalAssertedSize() : pair.getTargetPrincipalAssertedSize();
+            if (Integer.valueOf(-1).equals(assertedSize) && isPairOfContextClass(pair, domain, contextClass)
+                    && comparedClasses.contains(domain ? pair.getSourceClass() : pair.getTargetClass())
+                    && Objects.equals(domain ? pair.getClassificationPropertyForSource() : pair.getClassificationPropertyForTarget(), classificationProperty)) {
+                if (domain) {
+                    pair.setSourcePrincipalAssertedSize(null);
+                } else {
+                    pair.setTargetPrincipalAssertedSize(null);
+                }
+                removeDomainRangeEstimateText(schema, domain ? CHECK_DOMAIN_FOR_PAIR_TARGET : CHECK_RANGE_FOR_PAIR_SOURCE, property.getPropertyName(), contextClass.getClassName());
+            }
+        }
+    }
+
+    // the failure message of a withdrawn domain / range estimate (by the query, the property and the related entity of readDomainRangeCheck)
+    private static void removeDomainRangeEstimateText(@Nonnull Schema schema, @Nonnull SchemaExtractorQueries query, @Nonnull String propertyName, @Nonnull String relatedEntity) {
+        for (SchemaExtractorMessage message : schema.getMessages()) {
+            if (query.name().equals(message.getQueryName()) && propertyName.equals(message.getEntity()) && relatedEntity.equals(message.getRelatedEntity())) {
+                message.setMessage(null);
+            }
+        }
     }
 
     protected void determineImportanceIndexes(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull List<SchemaClass> classes,
@@ -3847,24 +3989,32 @@ public class SchemaExtractor {
                                              @Nonnull LinkedClassType linkedClassType,
                                              @Nullable SchemaExtractorClassNodeInfo sourceClass, @Nullable SchemaExtractorClassNodeInfo targetClass,
                                              int totalCountOfProperties) {
+        currentClass.setPrincipalWitnessClassificationProperty(null);
+        currentClass.setPrincipalWitnessClasses(null);
+        boolean isPrincipal = false;
         switch (linkedClassType) {
             case SOURCE:
-                return checkNewPrincipalSourceClass(schema, property.getPropertyName(), currentClass, existingClasses, classes, request, totalCountOfProperties);
+                isPrincipal = checkNewPrincipalSourceClass(schema, property.getPropertyName(), currentClass, existingClasses, classes, request, totalCountOfProperties);
+                break;
             case TARGET:
-                return checkNewPrincipalTargetClass(schema, property.getPropertyName(), currentClass, existingClasses, classes, request, totalCountOfProperties);
+                isPrincipal = checkNewPrincipalTargetClass(schema, property.getPropertyName(), currentClass, existingClasses, classes, request, totalCountOfProperties);
+                break;
             case PAIR_SOURCE:
                 if (sourceClass != null && StringUtils.isNotEmpty(sourceClass.getClassName())) {
-                    return checkNewPrincipalTargetClassForSource(schema, property.getPropertyName(), sourceClass, currentClass, existingClasses, classes, request, totalCountOfProperties);
+                    isPrincipal = checkNewPrincipalTargetClassForSource(schema, property.getPropertyName(), sourceClass, currentClass, existingClasses, classes, request, totalCountOfProperties);
                 }
-                return false;
+                break;
             case PAIR_TARGET:
                 if (targetClass != null && StringUtils.isNotEmpty(targetClass.getClassName())) {
-                    return checkNewPrincipalSourceClassForTarget(schema, property.getPropertyName(), targetClass, currentClass, existingClasses, classes, request, totalCountOfProperties);
+                    isPrincipal = checkNewPrincipalSourceClassForTarget(schema, property.getPropertyName(), targetClass, currentClass, existingClasses, classes, request, totalCountOfProperties);
                 }
-                return false;
+                break;
             default:
-                return false;
+                break;
         }
+        // a subject / object of the current class outside of the compared classes: none of them is the domain / range
+        retractDomainRangeEstimates(schema, property, currentClass, linkedClassType, sourceClass, targetClass);
+        return isPrincipal;
     }
 
     protected boolean checkNewPrincipalSourceClass(@Nonnull Schema schema, @Nonnull String propertyName, @Nonnull SchemaExtractorPropertyLinkedClassInfo newSourceClass,
@@ -3876,12 +4026,13 @@ public class SchemaExtractor {
         // check the first 5 classes with the highest triple count
         List<String> classesForCustomFilter = existingClasses.size() <= 5 ? Collections.unmodifiableList(existingClasses) : Collections.unmodifiableList(existingClasses.subList(0, 5));
         for (String classificationProperty : request.getMainClassificationProperties()) {
+            List<String> comparedClasses = classesForCustomFilter;
             SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_PRINCIPAL_SOURCE.name()), CHECK_PRINCIPAL_SOURCE)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, newSourceClass.getClassName(), newSourceClass.getIsLiteral())
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_FOR_SOURCE, newSourceClass.getClassificationProperty())
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_OTHER, classificationProperty)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false)
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(classesForCustomFilter, classes));
+                    .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(comparedClasses, classes));
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
 
             if (queryResponse.hasErrors()) {
@@ -3890,17 +4041,23 @@ public class SchemaExtractor {
             }
             // if the query fails, check additionally only the first biggest class from the list (if the list had more than one class)
             if (queryResponse.hasErrors() && classesForCustomFilter.size() > 1) {
+                comparedClasses = Collections.unmodifiableList(existingClasses.subList(0, 1));
                 queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_PRINCIPAL_SOURCE.name()), CHECK_PRINCIPAL_SOURCE)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, newSourceClass.getClassName(), newSourceClass.getIsLiteral())
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_FOR_SOURCE, newSourceClass.getClassificationProperty())
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_OTHER, classificationProperty)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(Collections.unmodifiableList(existingClasses.subList(0, 1)), classes));
+                        .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(comparedClasses, classes));
                 queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
                 if (queryResponse.hasErrors()) {
                     addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.IMPORTANCE_INDEX,
                             propertyName, null, queryBuilder);
                 }
+            }
+            // a found instance outside of the compared classes: the witness against their domain / range estimates (see retractDomainRangeEstimates)
+            if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty()) {
+                newSourceClass.setPrincipalWitnessClassificationProperty(classificationProperty);
+                newSourceClass.setPrincipalWitnessClasses(comparedClasses);
             }
             isPrincipalSource = queryResponse.hasErrors() || !queryResponse.getResults().isEmpty();
             if (isTrue(isPrincipalSource)) break;
@@ -3916,12 +4073,13 @@ public class SchemaExtractor {
         // check the first 5 classes with the highest triple count
         List<String> classesForCustomFilter = existingClasses.size() <= 5 ? Collections.unmodifiableList(existingClasses) : Collections.unmodifiableList(existingClasses.subList(0, 5));
         for (String classificationProperty : request.getMainClassificationProperties()) {
+            List<String> comparedClasses = classesForCustomFilter;
             SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_PRINCIPAL_TARGET.name()), CHECK_PRINCIPAL_TARGET)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL, newTargetClass.getClassName(), newTargetClass.getIsLiteral())
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_FOR_TARGET, newTargetClass.getClassificationProperty())
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_OTHER, classificationProperty)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false)
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(classesForCustomFilter, classes));
+                    .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(comparedClasses, classes));
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
 
             if (queryResponse.hasErrors()) {
@@ -3930,17 +4088,23 @@ public class SchemaExtractor {
             }
             // if the query fails, check additionally only the first biggest class from the list (if the list had more than one class)
             if (queryResponse.hasErrors() && classesForCustomFilter.size() > 1) {
+                comparedClasses = Collections.unmodifiableList(existingClasses.subList(0, 1));
                 queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_PRINCIPAL_TARGET.name()), CHECK_PRINCIPAL_TARGET)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL, newTargetClass.getClassName(), newTargetClass.getIsLiteral())
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_FOR_TARGET, newTargetClass.getClassificationProperty())
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_OTHER, classificationProperty)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(Collections.unmodifiableList(existingClasses.subList(0, 1)), classes));
+                        .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(comparedClasses, classes));
                 queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
                 if (queryResponse.hasErrors()) {
                     addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.IMPORTANCE_INDEX,
                             propertyName, null, queryBuilder);
                 }
+            }
+            // a found instance outside of the compared classes: the witness against their domain / range estimates (see retractDomainRangeEstimates)
+            if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty()) {
+                newTargetClass.setPrincipalWitnessClassificationProperty(classificationProperty);
+                newTargetClass.setPrincipalWitnessClasses(comparedClasses);
             }
             isPrincipalTarget = queryResponse.hasErrors() || !queryResponse.getResults().isEmpty();
             if (isTrue(isPrincipalTarget)) break;
@@ -3956,6 +4120,7 @@ public class SchemaExtractor {
         // check the first 5 classes with the highest triple count
         List<String> classesForCustomFilter = existingClasses.size() <= 5 ? Collections.unmodifiableList(existingClasses) : Collections.unmodifiableList(existingClasses.subList(0, 5));
         for (String classificationProperty : request.getMainClassificationProperties()) {
+            List<String> comparedClasses = classesForCustomFilter;
             SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_PRINCIPAL_TARGET_FOR_SOURCE.name()), CHECK_PRINCIPAL_TARGET_FOR_SOURCE)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, sourceClass.getClassName(), sourceClass.getIsLiteral())
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL, newTargetClass.getClassName(), newTargetClass.getIsLiteral())
@@ -3963,7 +4128,7 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_FOR_TARGET, newTargetClass.getClassificationProperty())
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_OTHER, classificationProperty)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false)
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(classesForCustomFilter, classes));
+                    .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(comparedClasses, classes));
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
 
             if (queryResponse.hasErrors()) {
@@ -3972,6 +4137,7 @@ public class SchemaExtractor {
             }
             // if the query fails, check additionally only the first biggest class from the list (if the list had more than one class)
             if (queryResponse.hasErrors() && classesForCustomFilter.size() > 1) {
+                comparedClasses = Collections.unmodifiableList(existingClasses.subList(0, 1));
                 queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_PRINCIPAL_TARGET_FOR_SOURCE.name()), CHECK_PRINCIPAL_TARGET_FOR_SOURCE)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, sourceClass.getClassName(), sourceClass.getIsLiteral())
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL, newTargetClass.getClassName(), newTargetClass.getIsLiteral())
@@ -3979,13 +4145,18 @@ public class SchemaExtractor {
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_FOR_TARGET, newTargetClass.getClassificationProperty())
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_OTHER, classificationProperty)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(Collections.unmodifiableList(existingClasses.subList(0, 1)), classes));
+                        .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(comparedClasses, classes));
                 queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
 
                 if (queryResponse.hasErrors()) {
                     addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.IMPORTANCE_INDEX,
                             propertyName, null, queryBuilder);
                 }
+            }
+            // a found instance outside of the compared classes: the witness against their domain / range estimates (see retractDomainRangeEstimates)
+            if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty()) {
+                newTargetClass.setPrincipalWitnessClassificationProperty(classificationProperty);
+                newTargetClass.setPrincipalWitnessClasses(comparedClasses);
             }
             isPrincipalTarget = queryResponse.hasErrors() || !queryResponse.getResults().isEmpty();
             if (isTrue(isPrincipalTarget)) break;
@@ -4001,6 +4172,7 @@ public class SchemaExtractor {
         // check the first 5 classes with the highest triple count
         List<String> classesForCustomFilter = existingClasses.size() <= 5 ? Collections.unmodifiableList(existingClasses) : Collections.unmodifiableList(existingClasses.subList(0, 5));
         for (String classificationProperty : request.getMainClassificationProperties()) {
+            List<String> comparedClasses = classesForCustomFilter;
             SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_PRINCIPAL_SOURCE_FOR_TARGET.name()), CHECK_PRINCIPAL_SOURCE_FOR_TARGET)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, newSourceClass.getClassName(), newSourceClass.getIsLiteral())
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL, targetClass.getClassName(), targetClass.getIsLiteral())
@@ -4008,7 +4180,7 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_FOR_TARGET, targetClass.getClassificationProperty())
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_OTHER, classificationProperty)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false)
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(classesForCustomFilter, classes));
+                    .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(comparedClasses, classes));
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
 
             if (queryResponse.hasErrors()) {
@@ -4017,6 +4189,7 @@ public class SchemaExtractor {
             }
             // if the query fails, check additionally only the first biggest class from the list (if the list had more than one class)
             if (queryResponse.hasErrors() && classesForCustomFilter.size() > 1) {
+                comparedClasses = Collections.unmodifiableList(existingClasses.subList(0, 1));
                 queryBuilder = new SparqlQueryBuilder(request.getQueries().get(CHECK_PRINCIPAL_SOURCE_FOR_TARGET.name()), CHECK_PRINCIPAL_SOURCE_FOR_TARGET)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, newSourceClass.getClassName(), newSourceClass.getIsLiteral())
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL, targetClass.getClassName(), targetClass.getIsLiteral())
@@ -4024,12 +4197,17 @@ public class SchemaExtractor {
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_FOR_TARGET, targetClass.getClassificationProperty())
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY_OTHER, classificationProperty)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, propertyName, false)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(Collections.unmodifiableList(existingClasses.subList(0, 1)), classes));
+                        .withContextParam(SPARQL_QUERY_BINDING_NAME_CUSTOM_FILTER, buildCustomFilterToCheckPrincipalClass(comparedClasses, classes));
                 queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
                 if (queryResponse.hasErrors()) {
                     addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.IMPORTANCE_INDEX,
                             propertyName, null, queryBuilder);
                 }
+            }
+            // a found instance outside of the compared classes: the witness against their domain / range estimates (see retractDomainRangeEstimates)
+            if (!queryResponse.hasErrors() && !queryResponse.getResults().isEmpty()) {
+                newSourceClass.setPrincipalWitnessClassificationProperty(classificationProperty);
+                newSourceClass.setPrincipalWitnessClasses(comparedClasses);
             }
             isPrincipalSource = queryResponse.hasErrors() || !queryResponse.getResults().isEmpty();
             if (isTrue(isPrincipalSource)) break;

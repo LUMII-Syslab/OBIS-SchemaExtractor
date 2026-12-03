@@ -1,5 +1,6 @@
 package lv.lumii.obis.schema.services.extractor.dto;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Getter;
 import lombok.Setter;
 import lv.lumii.obis.schema.services.extractor.v2.dto.SchemaExtractorIntersectionClassDto;
@@ -15,6 +16,9 @@ public class SchemaExtractorClassNodeInfo {
 	private Long tripleCount;
 	private Long tripleCountBase;
 	private Long dataTripleCount;
+	// literal objects of the property from this source class were found, but not counted (dataTripleCount stays unknown)
+	@JsonIgnore
+	private boolean literalObjectsKnown;
 	private Long objectTripleCount;
 	private Long distinctSubjectsCount;
 	private Long distinctObjectsCount;

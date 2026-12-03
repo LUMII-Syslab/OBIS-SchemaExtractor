@@ -122,6 +122,15 @@ fineTuneTripleCounts: "None"
 # Allowed values: [true, false]
 calculateDomainsAndRanges: true
 
+# Description: If a domain / range check (of a property, or of a class pair) fails after running longer than 45 seconds in every attempt,
+# mark the domain / range assertion as possibly inferred (asserted size -1 on the class or the class pair, and a message text).
+# The estimate is withdrawn, if a later check finds a counterexample, and is not made for a range, if the property (or the source class
+# of the pair) is known to have literal objects. The class is not marked as the domain / range itself. Configuration file only.
+# Required: false
+# Default: false
+# Allowed values: [true, false]
+estimateDomainRange: false
+
 # Description: Calculate distinct subjects and objects count for property and/or for property source and target classes
 # Required: true
 # Default: propertyLevel
