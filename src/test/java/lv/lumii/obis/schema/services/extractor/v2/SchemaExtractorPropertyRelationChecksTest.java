@@ -91,7 +91,7 @@ class SchemaExtractorPropertyRelationChecksTest {
         assertLinks(property(schema, "a"), OUTGOING, link("a", 3L, null), link("b", 2L, null), link("m", 2L, null), link("r", 1L, null), link(RDF.type.getURI(), 1L, null));
         assertThat(quality(property(schema, "a"), OUTGOING)).isEqualTo(7);
         assertThat(messages(schema, NOTE, "a")).extracting(SchemaExtractorMessage::getQueryName).containsExactly("FIND_PROPERTY_OUTGOING_PROPERTIES");
-        assertThat(endpoint.getExecutedQueries()).anyMatch(query -> query.contains("VALUES ?x") && query.contains(iri("s3")) && query.contains("?x ?property ?y"));
+        assertThat(endpoint.getExecutedQueries()).anyMatch(query -> isInstanceQuery(query) && query.contains(iri("s3")) && query.contains(" ?property ?y ."));
     }
 
     @ParameterizedTest
@@ -113,7 +113,7 @@ class SchemaExtractorPropertyRelationChecksTest {
         assertThat(link(property(schema, "sm"), OUTGOING, "b")).isEqualTo(link("b", null, null));
         // the first failed single instance query is reported once per reference property and relation type
         assertThat(messages(schema, NOTE, "a")).filteredOn(message -> isType(message, "STRUCT_INSTANCE")).extracting(SchemaExtractorMessage::getQueryName, SchemaExtractorMessage::getMessage)
-                .containsExactly(tuple("FIND_INSTANCE_OUTGOING_PROPERTIES", "Property relation instance check: outgoing"));
+                .containsExactly(tuple("FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES", "Property relation instance check: outgoing"));
         if (mode == SchemaExtractorRequestDto.PropertyRelationsCheckMode.limits) {
             // a, m and sm stay incomplete: a and m keep the instance based 5, sm gets 2 (2 unresolved pairs of 10 properties)
             assertThat(quality(property(schema, "a"), OUTGOING)).isEqualTo(5);
@@ -244,7 +244,7 @@ class SchemaExtractorPropertyRelationChecksTest {
     void followerPairsAreCheckedInBothDirectionsSeparately(SchemaExtractorRequestDto.PropertyRelationsCheckMode mode) {
         // all follower queries of c fail (c objects t1, t2 have no properties)
         endpoint.failWhen(query -> query.contains("?p2") && query.contains("[] " + iri("c") + " ?x"));
-        endpoint.failWhen(query -> query.contains("VALUES ?x") && query.contains(iri("t1")));
+        endpoint.failWhen(query -> isInstanceQuery(query) && query.contains(iri("t1")));
         SchemaExtractorRequestDto request = request();
         request.setPropertyPropertyLinkCheckBackupMode(mode);
 
@@ -266,7 +266,20 @@ class SchemaExtractorPropertyRelationChecksTest {
 
         assertLinks(property(schema, "m"), INCOMING, link("a", 1L, null), link("d", 1L, null), link("m", 1L, null));
         assertThat(quality(property(schema, "m"), INCOMING)).isEqualTo(7);
-        assertThat(endpoint.getExecutedQueries()).anyMatch(query -> query.contains("VALUES ?x { " + iri("o1") + " }") && query.contains("?y ?property ?x"));
+        assertThat(endpoint.getExecutedQueries()).anyMatch(query -> query.contains("?y ?property " + iri("o1")));
+    }
+
+    @Test
+    void singleSubjectInstanceCheckBindsTheInstanceDirectly() {
+        // d has the single subject x1: its instance check is a single instance query (development-plus d6766a2), without VALUES
+        endpoint.failWhen(fullQuery(OUTGOING, "d"));
+
+        Schema schema = run("single-subject", request());
+
+        assertLinks(property(schema, "d"), OUTGOING, link("d", 1L, null));
+        assertThat(quality(property(schema, "d"), OUTGOING)).isEqualTo(7);
+        assertThat(endpoint.getExecutedQueries()).anyMatch(query -> isInstanceQuery(query) && query.contains(iri("x1") + " ?property ?y"))
+                .noneMatch(query -> query.contains("VALUES ?x") && query.contains(iri("x1")));
     }
 
     @ParameterizedTest
@@ -379,7 +392,7 @@ class SchemaExtractorPropertyRelationChecksTest {
 
         assertThat(link(property(schema, "b"), OUTGOING, "sm")).isEqualTo(link("sm", 4L, null));
         assertThat(endpoint.getExecutedQueries()).anyMatch(query -> query.startsWith("SELECT (COUNT(*) as ?instances) WHERE { { SELECT DISTINCT ?x ?y WHERE {"));
-        assertThat(endpoint.getExecutedQueries()).anyMatch(query -> query.contains("SELECT DISTINCT ?x ?property ?y") && query.contains("VALUES ?x"));
+        assertThat(endpoint.getExecutedQueries()).anyMatch(query -> query.contains("SELECT DISTINCT ?x ?property ?y") && isInstanceQuery(query));
     }
 
     @Test
@@ -394,7 +407,7 @@ class SchemaExtractorPropertyRelationChecksTest {
 
         assertLinks(property(schema, "a"), OUTGOING, link("a", 3L, null), link("b", 2L, null), link("m", 2L, null));
         assertThat(endpoint.getExecutedQueries()).anyMatch(query -> query.contains("?p2") && query.contains("VALUES ?p2 {"));
-        assertThat(endpoint.getExecutedQueries()).anyMatch(query -> query.contains("VALUES ?x") && query.contains("VALUES ?property {"));
+        assertThat(endpoint.getExecutedQueries()).anyMatch(query -> isInstanceQuery(query) && query.contains("VALUES ?property {"));
     }
 
     @Test
@@ -490,7 +503,7 @@ class SchemaExtractorPropertyRelationChecksTest {
     // no incoming relation query and no instance query works: all incoming pairs are left for the individual checks
     private void failIncomingDiscovery() {
         endpoint.failWhen(query -> query.contains("?p2 ?x"));
-        endpoint.failWhen(query -> query.contains("VALUES ?x") && query.contains("?y ?property ?x"));
+        endpoint.failWhen(query -> isInstanceQuery(query) && query.contains("?y ?property "));
     }
 
     // a query about the common objects of two properties, in any order
@@ -518,12 +531,18 @@ class SchemaExtractorPropertyRelationChecksTest {
     }
 
     private static boolean isOutgoingInstanceQuery(String query) {
-        return query.contains("VALUES ?x") && query.contains("?x ?property ?y");
+        return isInstanceQuery(query) && query.contains(" ?property ?y .");
     }
 
     // the individual existence check of a property pair
     private static boolean isPairCheck(String query) {
         return query.startsWith("SELECT * WHERE {") && query.endsWith("LIMIT 1") && query.contains(NS);
+    }
+
+    // an instance check query: a batch with a VALUES ?x clause, or a single instance query (development-plus d6766a2) - the only grouped
+    // query without ?x
+    private static boolean isInstanceQuery(String query) {
+        return query.contains("VALUES ?x") || ((query.contains("GROUP BY ?class") || query.contains("GROUP BY ?property")) && !query.contains("?x"));
     }
 
     private static String iri(String localName) {
@@ -610,7 +629,7 @@ class SchemaExtractorPropertyRelationChecksTest {
         for (String query : endpoint.getExecutedQueries()) {
             started = started || query.contains("?p2");
             // the template texts of development-plus and master differ in the blank node checks, the COUNT form and the spacing
-            String normalized = query.replace("SELECT (1 AS ?found) WHERE", "SELECT ?x WHERE").replace("(COUNT(*) AS ?instances)", "(COUNT(?x) as ?instances)")
+            String normalized = query.replace("SELECT (1 AS ?found) WHERE", "SELECT ?x WHERE").replaceAll("(?i)\\(COUNT\\(\\*\\) AS \\?instances\\)", "(COUNT(?x) as ?instances)")
                     .replaceAll("\\s+", " ").replaceAll(" \\.", ".").replaceAll("\\}\\s+(?=\\})", "}")
                     .replaceAll("^SELECT \\?y WHERE \\{ \\?x (<[^>]+>) \\?y\\. FILTER\\(isBlank\\(\\?y\\)\\) \\}", "SELECT ?x WHERE { ?y $1 ?x. FILTER(isBlank(?x)) }")
                     .trim();

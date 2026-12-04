@@ -279,11 +279,12 @@ class SchemaExtractorMessageModelTest {
     void failedClassQueriesOfSmallClassReportTheFirstFailedInstanceWithText() {
         SchemaExtractorRequestDto request = request(SchemaExtractorRequestDto.DistinctQueryMode.no);
         fail(request, List.of(FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT, FIND_PROPERTY_SOURCES_WITHOUT_TRIPLE_COUNT, FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_INSTANCES,
-                FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS, FIND_INSTANCE_OUTGOING_PROPERTIES));
+                FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE, FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS, FIND_INSTANCE_OUTGOING_PROPERTIES,
+                FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES));
 
         Schema schema = run("small-class-instances", request);
 
-        assertThat(messages(schema, FIND_INSTANCE_OUTGOING_PROPERTIES)).filteredOn(message -> (NS + "A").equals(message.getEntity()))
+        assertThat(messages(schema, FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES)).filteredOn(message -> (NS + "A").equals(message.getEntity()))
                 .extracting(SchemaExtractorMessage::getMessageLevel, this::type, SchemaExtractorMessage::getMessage)
                 .containsExactly(tuple(NOTE, "STRUCT_INSTANCE", "Retrieval of instance (outgoing) properties not successful. "
                         + "Instance-based options for determining the properties of an instance collection may be limited."));
@@ -337,7 +338,7 @@ class SchemaExtractorMessageModelTest {
         if (sample.equals("enumeration")) {
             failed.add(FIND_PROPERTY_SUBJECTS_INSTANCES_FOR_RELATIONS);
         } else if (sample.equals("instances")) {
-            failed.add(FIND_INSTANCE_OUTGOING_PROPERTIES);
+            failed.addAll(List.of(FIND_INSTANCE_OUTGOING_PROPERTIES, FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES));
         }
         fail(request, failed);
 
@@ -349,7 +350,7 @@ class SchemaExtractorMessageModelTest {
         assertThat(messages(schema, FIND_PROPERTY_SUBJECTS_INSTANCES_FOR_RELATIONS)).filteredOn(message -> (NS + "big").equals(message.getEntity()))
                 .hasSize(sample.equals("enumeration") ? 1 : 0).allMatch(message -> message.getMessageLevel() == NOTE && type(message).equals("STRUCT_INSTANCE"));
         if (sample.equals("instances")) {
-            assertThat(messages(schema, FIND_INSTANCE_OUTGOING_PROPERTIES)).filteredOn(message -> (NS + "big").equals(message.getEntity()))
+            assertThat(messages(schema, FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES)).filteredOn(message -> (NS + "big").equals(message.getEntity()))
                     .extracting(SchemaExtractorMessage::getMessageLevel, this::type, SchemaExtractorMessage::getMessage)
                     .containsExactly(tuple(NOTE, "STRUCT_INSTANCE", "Property relation instance check: outgoing"));
         }

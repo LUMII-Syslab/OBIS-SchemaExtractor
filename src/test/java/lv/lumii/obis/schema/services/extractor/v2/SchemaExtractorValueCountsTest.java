@@ -250,8 +250,8 @@ class SchemaExtractorValueCountsTest {
         SchemaExtractorRequestDto request = request();
         // the source classes of p: the property based query fails, the class based query of A fails, so do the instance queries of a2
         endpoint.failWhen(query -> query.contains(iri("p")) && query.contains("?class"));
-        endpoint.failWhen(query -> query.contains("GROUP BY ?property") && query.contains(iri("A")) && !query.contains("VALUES ?x"));
-        endpoint.failWhen(query -> query.contains("GROUP BY ?property") && query.contains("VALUES ?x") && query.contains(iri("a2")));
+        endpoint.failWhen(query -> query.contains("GROUP BY ?property") && query.contains(iri("A")) && !isInstanceQuery(query));
+        endpoint.failWhen(query -> query.contains("GROUP BY ?property") && isInstanceQuery(query) && query.contains(iri("a2")));
         fail(request, "COUNT_PROPERTY_URL_VALUES_FOR_SOURCE");
 
         Schema schema = run("source-partial", request);
@@ -270,8 +270,8 @@ class SchemaExtractorValueCountsTest {
     void partialCountOfASmallPropertyHasTheCheckedInstancesAsBase() {
         SchemaExtractorRequestDto request = request();
         // the source classes of p: the property based query, the class based queries of A and all instance queries with a2 fail
-        endpoint.failWhen(query -> query.contains(iri("p")) && query.contains("?class") && !query.contains("VALUES ?x"));
-        endpoint.failWhen(query -> query.contains("VALUES ?x") && query.contains(iri("a2")));
+        endpoint.failWhen(query -> query.contains(iri("p")) && query.contains("?class") && !isInstanceQuery(query));
+        endpoint.failWhen(query -> isInstanceQuery(query) && query.contains(iri("a2")));
         endpoint.failWhen(query -> query.contains("GROUP BY ?property") && query.contains(iri("A")));
 
         Schema schema = run("small-property-partial", request);
@@ -379,6 +379,12 @@ class SchemaExtractorValueCountsTest {
         model.createResource(NS + "a2").addProperty(RDF.type, classA).addProperty(p, "y");
         b2.addProperty(p, b1).addProperty(p, "z");
         return model;
+    }
+
+    // an instance check query: a batch with a VALUES ?x clause, or a single instance query (development-plus d6766a2) - the only grouped
+    // query without ?x
+    private static boolean isInstanceQuery(String query) {
+        return query.contains("VALUES ?x") || ((query.contains("GROUP BY ?class") || query.contains("GROUP BY ?property")) && !query.contains("?x"));
     }
 
     private static String iri(String localName) {

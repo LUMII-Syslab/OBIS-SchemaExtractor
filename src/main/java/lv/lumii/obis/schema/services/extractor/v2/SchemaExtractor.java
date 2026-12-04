@@ -1638,8 +1638,8 @@ public class SchemaExtractor {
         if (instances.isEmpty()) {
             return coveredInstances;
         }
-        queryBuilder.withInstanceValues(instances);
-        Map<String, Long> batchCounts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), keyBinding, acceptedKeys, true);
+        SparqlQueryBuilder batchQueryBuilder = withInstanceBindings(request, queryBuilder, instances);
+        Map<String, Long> batchCounts = readGroupedCounts(sparqlEndpointProcessor.read(request, batchQueryBuilder), keyBinding, acceptedKeys, true);
         if (batchCounts != null) {
             batchCounts.forEach((key, count) -> counts.merge(key, count, Long::sum));
             coveredInstances.addAll(instances);
@@ -1648,7 +1648,7 @@ public class SchemaExtractor {
         if (instances.size() == 1) {
             // only the first failed single instance query of the property (class) is reported, failed multi-instance queries are not reported
             if (reportedEntities.add(entity)) {
-                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, entity, null, queryBuilder, failureText);
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, entity, null, batchQueryBuilder, failureText);
             }
             return coveredInstances;
         }
@@ -1657,6 +1657,35 @@ public class SchemaExtractor {
             coveredInstances.addAll(executeInstanceBatches(schema, queryBuilder, part, keyBinding, acceptedKeys, counts, entity, reportedEntities, failureText, request));
         }
         return coveredInstances;
+    }
+
+    // A batch of instances is given by a VALUES clause; a single instance is bound directly into the corresponding single instance query
+    // (a simpler query without VALUES), if the query has one. The single instance query gets the bindings of the batch query (property,
+    // classification property, class / property values, DISTINCT) except the instance VALUES clause (the batch builder is reused for all
+    // batches, so it can hold the clause of an earlier batch).
+    @Nonnull
+    private SparqlQueryBuilder withInstanceBindings(@Nonnull SchemaExtractorRequestDto request, @Nonnull SparqlQueryBuilder queryBuilder, @Nonnull List<String> instances) {
+        if (instances.size() != 1) {
+            return queryBuilder.withInstanceValues(instances);
+        }
+        SchemaExtractorQueries singleInstanceQuery = switch (SchemaExtractorQueries.valueOf(queryBuilder.getQueryName())) {
+            case FIND_INSTANCE_OUTGOING_PROPERTIES -> FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES;
+            case FIND_INSTANCE_OUTGOING_PROPERTIES_DISTINCT -> FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES_DISTINCT;
+            case FIND_INSTANCE_INCOMING_PROPERTIES -> FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES;
+            case FIND_INSTANCE_INCOMING_PROPERTIES_DISTINCT -> FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES_DISTINCT;
+            case FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_INSTANCES -> FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE;
+            case FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_INSTANCES_DISTINCT -> FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE_DISTINCT;
+            case FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_INSTANCES -> FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE;
+            case FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_INSTANCES_DISTINCT -> FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE_DISTINCT;
+            default -> null;
+        };
+        if (singleInstanceQuery == null) {
+            return queryBuilder.withInstanceValues(instances);
+        }
+        SparqlQueryBuilder singleInstanceQueryBuilder = new SparqlQueryBuilder(request.getQueries().get(singleInstanceQuery.name()), singleInstanceQuery);
+        singleInstanceQueryBuilder.getContextMap().putAll(queryBuilder.getContextMap());
+        singleInstanceQueryBuilder.getContextMap().remove(SPARQL_QUERY_BINDING_NAME_INSTANCE_VALUES);
+        return singleInstanceQueryBuilder.withContextParam(SPARQL_QUERY_BINDING_NAME_INSTANCE, instances.get(0));
     }
 
     // Reads the grouped counts (or only the key values) of the accepted keys; returns null if the query failed or returned an invalid count.
