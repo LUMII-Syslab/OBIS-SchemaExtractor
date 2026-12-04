@@ -29,7 +29,6 @@ CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES	MESSAGE	COUNT	Property outgoing propert
 CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES	NOTE	COUNT	Query for exact property outgoing property triple count not successful. Using an estimate instead (from the reverse direction).
 CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES_DISTINCT	MESSAGE	COUNT	Property outgoing property triple count unavailable
 CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES_DISTINCT	NOTE	COUNT	Query for exact property outgoing property triple count not successful. Using an estimate instead (from the reverse direction).
-CHECK_PROPERTY_SOURCE_TARGET_PAIR	MESSAGE	STRUCT_PAIRS	Count information not available for property source and target pair
 CHECK_PROPERTY_SOURCE_TARGET_PAIR	MESSAGE	STRUCT_PAIRS	Property source and target pair can not be checked. Source and target pair possibility is assumed for property.
 CHECK_PROPERTY_URL_VALUES	MESSAGE	STRUCT_URL_LITERAL	Existence for non-literal objects for a property remains unknown.
 CHECK_PROPERTY_URL_VALUES_FOR_SOURCE	MESSAGE	STRUCT_URL_LITERAL	
@@ -163,6 +162,8 @@ FIND_PROPERTY_OUTGOING_PROPERTIES_WITH_LIMITS_DISTINCT	MESSAGE	STRUCT_PP
 FIND_PROPERTY_OUTGOING_PROPERTIES_WITH_LIMITS_DISTINCT	NOTE	STRUCT_PP	
 FIND_PROPERTY_SOURCE_TARGET_PAIRS	INFO	STRUCT_PAIRS	
 FIND_PROPERTY_SOURCE_TARGET_PAIRS_DISTINCT	INFO	STRUCT_PAIRS	
+FIND_PROPERTY_SOURCE_TARGET_PAIRS_FOR_SPECIFIC_CLASSES	MESSAGE	COUNT	Count information not available for property source and target pair
+FIND_PROPERTY_SOURCE_TARGET_PAIRS_FOR_SPECIFIC_CLASSES_DISTINCT	MESSAGE	COUNT	Count information not available for property source and target pair
 FIND_PROPERTY_SOURCE_TARGET_PAIRS_FOR_SPECIFIC_SOURCE	INFO	STRUCT_PAIRS	
 FIND_PROPERTY_SOURCE_TARGET_PAIRS_FOR_SPECIFIC_SOURCE_DISTINCT	INFO	STRUCT_PAIRS	
 FIND_PROPERTY_SOURCE_TRIPLE_COUNT	MESSAGE	COUNT	Query for exact property source triple count not successful. Using an estimate instead.

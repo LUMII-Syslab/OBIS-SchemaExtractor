@@ -374,6 +374,35 @@ class SchemaExtractorMessageModelTest {
                 .extracting(SchemaExtractorMessage::getMessage).hasSize(2).containsOnly("Property incoming property triple count unavailable");
     }
 
+    // 66f5498: a class pair message names the source class (related entity) and the target class (related entity 2); a missing pair count is
+    // reported for the failed count query, an assumed pair for the failed existence check
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void classPairMessagesNameBothClasses(boolean existenceCheckWorks) {
+        SchemaExtractorRequestDto request = request(SchemaExtractorRequestDto.DistinctQueryMode.no);
+        List<SchemaExtractorQueries> failing = new ArrayList<>(List.of(FIND_PROPERTY_SOURCE_TARGET_PAIRS, FIND_PROPERTY_SOURCE_TARGET_PAIRS_DISTINCT,
+                FIND_PROPERTY_SOURCE_TARGET_PAIRS_FOR_SPECIFIC_SOURCE, FIND_PROPERTY_SOURCE_TARGET_PAIRS_FOR_SPECIFIC_SOURCE_DISTINCT,
+                FIND_PROPERTY_SOURCE_TARGET_PAIRS_FOR_SPECIFIC_CLASSES, FIND_PROPERTY_SOURCE_TARGET_PAIRS_FOR_SPECIFIC_CLASSES_DISTINCT));
+        if (!existenceCheckWorks) {
+            failing.add(CHECK_PROPERTY_SOURCE_TARGET_PAIR);
+        }
+        fail(request, failing);
+        light(request).setCalculateSourceAndTargetPairs(true);
+
+        Schema schema = run("class-pairs-" + (existenceCheckWorks ? "existence" : "assumed"), request);
+
+        SchemaExtractorQueries reportedQuery = existenceCheckWorks ? FIND_PROPERTY_SOURCE_TARGET_PAIRS_FOR_SPECIFIC_CLASSES : CHECK_PROPERTY_SOURCE_TARGET_PAIR;
+        String text = existenceCheckWorks ? "Count information not available for property source and target pair"
+                : "Property source and target pair can not be checked. Source and target pair possibility is assumed for property.";
+        assertThat(messages(schema, reportedQuery)).filteredOn(message -> (NS + "p").equals(message.getEntity()))
+                .extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getFunctionalityType, SchemaExtractorMessage::getRelatedEntity,
+                        SchemaExtractorMessage::getRelatedEntity2, SchemaExtractorMessage::getMessage)
+                .contains(tuple(MESSAGE, existenceCheckWorks ? SchemaExtractorMessage.FunctionalityType.COUNT : SchemaExtractorMessage.FunctionalityType.STRUCT_PAIRS,
+                        NS + "A", NS + "B", text));
+        assertThat(schema.getMessages()).filteredOn(message -> text.equals(message.getMessage())).isNotEmpty()
+                .allMatch(message -> reportedQuery.name().equals(message.getQueryName()) && message.getRelatedEntity() != null && message.getRelatedEntity2() != null);
+    }
+
     @Test
     void failedFollowerCountIsAMessage() {
         SchemaExtractorRequestDto request = request(SchemaExtractorRequestDto.DistinctQueryMode.no);
@@ -596,7 +625,8 @@ class SchemaExtractorMessageModelTest {
             return;
         }
         List<String> lines = schema.getMessages().stream()
-                .map(message -> catalogueKey(message) + " | " + message.getEntity() + " | " + message.getRelatedEntity() + " | " + (message.getQuery() == null ? "no query" : "query"))
+                .map(message -> catalogueKey(message) + " | " + message.getEntity() + " | " + message.getRelatedEntity() + " | " + message.getRelatedEntity2()
+                        + " | " + (message.getQuery() == null ? "no query" : "query"))
                 .sorted().toList();
         List<SchemaExtractorMessage> messages = new ArrayList<>(schema.getMessages());
         schema.getMessages().clear();
