@@ -160,9 +160,12 @@ class SchemaExtractorClassPropertyChecksTest {
 
         Schema schema = extract(request);
 
-        // a1 and a3 are covered: count 2 (from partial data), recounted to 3 with CPRels
-        long expectedCount = fineTune == SchemaExtractorRequestDto.FineTuneTripleCountsMode.None ? 2L : 3L;
-        assertLinkedClass(property(schema, "p").getSourceClasses(), "A", expectedCount, null);
+        // a1 and a3 are covered: count 2 (from partial data) with the base 2 (the successfully checked instances, #510), recounted to 3 with CPRels
+        if (fineTune == SchemaExtractorRequestDto.FineTuneTripleCountsMode.None) {
+            assertLinkedClass(property(schema, "p").getSourceClasses(), "A", 2L, 2L);
+        } else {
+            assertLinkedClass(property(schema, "p").getSourceClasses(), "A", 3L, null);
+        }
         assertThat(clazz(schema, "A").getOutgoingLimit()).isEqualTo(2L);
         // no failed class-property pair checks: the final marks are 7
         assertThat(clazz(schema, "A").getOutgoingPropertiesOK()).isEqualTo(7);

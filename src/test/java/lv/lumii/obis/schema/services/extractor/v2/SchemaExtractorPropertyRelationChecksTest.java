@@ -330,14 +330,16 @@ class SchemaExtractorPropertyRelationChecksTest {
     void unknownLiteralCountIsTreatedAsPossibleLiterals() {
         addPropertiesWithCommonLiterals();
         failIncomingDiscovery();
-        // m: the literal count and the literal check fail (count unknown); q: only the literal count fails (literals exist, count -1)
+        // m: the literal count and the literal check fail (count unknown; the URL value count fails too, otherwise the literal count would be
+        // estimated from the triple count, #510); q: only the literal count fails (estimated from the triple count 2 and the URL value count 1)
         endpoint.failWhen(query -> query.contains("?x " + iri("m") + " ?y. FILTER(isLiteral(?y))"));
+        endpoint.failWhen(query -> query.contains("COUNT") && query.contains("?x " + iri("m") + " ?y. FILTER(!isLiteral(?y))"));
         endpoint.failWhen(query -> query.contains("COUNT") && query.contains("?x " + iri("q") + " ?y. FILTER(isLiteral(?y))"));
 
         Schema schema = run("incoming-pairs-unknown", request());
 
         assertThat(property(schema, "m").getDataTripleCount()).isNull();
-        assertThat(property(schema, "q").getDataTripleCount()).isNull();
+        assertThat(property(schema, "q").getDataTripleCount()).isEqualTo(1L);
         assertThat(incomingPairChecks("m", "n")).singleElement().asString().contains("FILTER(!isLiteral(?x))");
         assertThat(incomingPairChecks("m", "q")).singleElement().asString().contains("FILTER(!isLiteral(?x))");
         assertThat(incomingPairChecks("a", "m")).singleElement().asString().doesNotContain("FILTER");

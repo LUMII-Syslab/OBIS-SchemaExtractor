@@ -52,10 +52,10 @@ class SchemaExtractorClosedSourceTargetTest {
     private static final String NS = "http://example.org/closed#";
     private static final String SOURCE_TEXT = "The closed source assertion may be inferred based on the query failure";
     private static final String TARGET_TEXT = "The closed target assertion may be inferred based on the query failure";
-    private static final String CLOSED_DOMAIN = "FIND_CLOSED_DOMAIN_FOR_PROPERTY";
-    private static final String CLOSED_RANGE = "FIND_CLOSED_RANGE_FOR_PROPERTY";
-    private static final String CLOSED_RANGE_FOR_CLASS = "FIND_CLOSED_RANGE_FOR_PROPERTY_AND_CLASS";
-    private static final String CLOSED_DOMAIN_FOR_CLASS = "FIND_CLOSED_DOMAIN_FOR_PROPERTY_AND_CLASS";
+    private static final String CLOSED_SOURCE = "FIND_CLOSED_SOURCE_FOR_PROPERTY";
+    private static final String CLOSED_TARGET = "FIND_CLOSED_TARGET_FOR_PROPERTY";
+    private static final String CLOSED_TARGET_FOR_CLASS = "FIND_CLOSED_TARGET_FOR_PROPERTY_AND_CLASS";
+    private static final String CLOSED_SOURCE_FOR_CLASS = "FIND_CLOSED_SOURCE_FOR_PROPERTY_AND_CLASS";
 
     private InMemorySparqlEndpoint endpoint;
 
@@ -77,20 +77,20 @@ class SchemaExtractorClosedSourceTargetTest {
         assertClosed(property(schema, "q"), true, true);
         // the blank node subject has no class
         assertClosed(property(schema, "r"), false, true);
-        assertThat(sourceClosedRange(schema, "p", "A")).isTrue();
-        assertThat(sourceClosedRange(schema, "p", "D")).isFalse();
-        assertThat(targetClosedDomain(schema, "p", "B")).isTrue();
-        assertThat(targetClosedDomain(schema, "p", "C")).isFalse();
-        assertThat(sourceClosedRange(schema, "q", "A")).isTrue();
-        assertThat(targetClosedDomain(schema, "q", "B")).isTrue();
-        assertThat(targetClosedDomain(schema, "r", "B")).isFalse();
+        assertThat(sourceClosedTarget(schema, "p", "A")).isTrue();
+        assertThat(sourceClosedTarget(schema, "p", "D")).isFalse();
+        assertThat(targetClosedSource(schema, "p", "B")).isTrue();
+        assertThat(targetClosedSource(schema, "p", "C")).isFalse();
+        assertThat(sourceClosedTarget(schema, "q", "A")).isTrue();
+        assertThat(targetClosedSource(schema, "q", "B")).isTrue();
+        assertThat(targetClosedSource(schema, "r", "B")).isFalse();
         assertThat(assertedSizes(schema)).containsOnlyNulls();
         assertThat(schema.getMessages()).noneMatch(message -> message.getFunctionalityType() == SchemaExtractorMessage.FunctionalityType.CLOSED_SOURCE_TARGET);
     }
 
     static Stream<Arguments> failures() {
         List<Arguments> arguments = new ArrayList<>();
-        for (String query : List.of(CLOSED_DOMAIN, CLOSED_RANGE, CLOSED_RANGE_FOR_CLASS, CLOSED_DOMAIN_FOR_CLASS)) {
+        for (String query : List.of(CLOSED_SOURCE, CLOSED_TARGET, CLOSED_TARGET_FOR_CLASS, CLOSED_SOURCE_FOR_CLASS)) {
             for (boolean estimate : List.of(false, true)) {
                 for (boolean longFailure : List.of(false, true)) {
                     arguments.add(Arguments.of(query, estimate, longFailure));
@@ -112,54 +112,54 @@ class SchemaExtractorClosedSourceTargetTest {
 
         boolean estimated = estimate && longFailure;
         Integer size = estimated ? -1 : null;
-        boolean source = query.equals(CLOSED_DOMAIN) || query.equals(CLOSED_DOMAIN_FOR_CLASS);
+        boolean source = query.equals(CLOSED_SOURCE) || query.equals(CLOSED_SOURCE_FOR_CLASS);
         List<SchemaExtractorMessage> messages = schema.getMessages().stream().filter(message -> query.equals(message.getQueryName()))
                 .filter(message -> message.getEntity().startsWith(NS)).toList();
         assertThat(messages).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getFunctionalityType, SchemaExtractorMessage::getMessage)
                 .containsOnly(tuple(NOTE, SchemaExtractorMessage.FunctionalityType.CLOSED_SOURCE_TARGET, estimated ? (source ? SOURCE_TEXT : TARGET_TEXT) : null));
         switch (query) {
-            case CLOSED_DOMAIN -> {
+            case CLOSED_SOURCE -> {
                 // a failure does not mean closed; the target class checks are done then
                 for (String name : List.of("p", "q", "r")) {
-                    assertThat(property(schema, name)).extracting(SchemaProperty::getClosedDomain, SchemaProperty::getClosedSourceAssertedSize).containsExactly(false, size);
+                    assertThat(property(schema, name)).extracting(SchemaProperty::getClosedSource, SchemaProperty::getClosedSourceAssertedSize).containsExactly(false, size);
                 }
                 assertThat(messages).extracting(SchemaExtractorMessage::getEntity, SchemaExtractorMessage::getRelatedEntity)
                         .containsExactlyInAnyOrder(tuple(NS + "p", null), tuple(NS + "q", null), tuple(NS + "r", null));
-                assertThat(targetClosedDomain(schema, "q", "B")).isTrue();
-                assertThat(targetClosedDomain(schema, "p", "B")).isTrue();
-                assertThat(targetClosedDomain(schema, "p", "C")).isFalse();
-                assertThat(targetClosedDomain(schema, "r", "B")).isFalse();
+                assertThat(targetClosedSource(schema, "q", "B")).isTrue();
+                assertThat(targetClosedSource(schema, "p", "B")).isTrue();
+                assertThat(targetClosedSource(schema, "p", "C")).isFalse();
+                assertThat(targetClosedSource(schema, "r", "B")).isFalse();
             }
-            case CLOSED_RANGE -> {
+            case CLOSED_TARGET -> {
                 for (String name : List.of("p", "q", "r")) {
-                    assertThat(property(schema, name)).extracting(SchemaProperty::getClosedRange, SchemaProperty::getClosedTargetAssertedSize).containsExactly(false, size);
+                    assertThat(property(schema, name)).extracting(SchemaProperty::getClosedTarget, SchemaProperty::getClosedTargetAssertedSize).containsExactly(false, size);
                 }
                 assertThat(messages).extracting(SchemaExtractorMessage::getEntity, SchemaExtractorMessage::getRelatedEntity)
                         .containsExactlyInAnyOrder(tuple(NS + "p", null), tuple(NS + "q", null), tuple(NS + "r", null));
-                assertThat(sourceClosedRange(schema, "q", "A")).isTrue();
-                assertThat(sourceClosedRange(schema, "r", "A")).isTrue();
-                assertThat(sourceClosedRange(schema, "p", "A")).isTrue();
-                assertThat(sourceClosedRange(schema, "p", "D")).isFalse();
+                assertThat(sourceClosedTarget(schema, "q", "A")).isTrue();
+                assertThat(sourceClosedTarget(schema, "r", "A")).isTrue();
+                assertThat(sourceClosedTarget(schema, "p", "A")).isTrue();
+                assertThat(sourceClosedTarget(schema, "p", "D")).isFalse();
             }
-            case CLOSED_RANGE_FOR_CLASS -> {
-                // checked only for p (q and r have a closed range); the messages name the source class
+            case CLOSED_TARGET_FOR_CLASS -> {
+                // checked only for p (q and r have a closed target); the messages name the source class
                 for (String sourceClass : List.of("A", "D")) {
-                    assertThat(source(schema, "p", sourceClass)).extracting(SchemaPropertyLinkedClassDetails::getClosedRange, SchemaPropertyLinkedClassDetails::getClosedTargetAssertedSize)
+                    assertThat(source(schema, "p", sourceClass)).extracting(SchemaPropertyLinkedClassDetails::getClosedTarget, SchemaPropertyLinkedClassDetails::getClosedTargetAssertedSize)
                             .containsExactly(false, size);
                 }
                 assertThat(messages).extracting(SchemaExtractorMessage::getEntity, SchemaExtractorMessage::getRelatedEntity)
                         .containsExactlyInAnyOrder(tuple(NS + "p", NS + "A"), tuple(NS + "p", NS + "D"));
-                assertThat(property(schema, "p")).extracting(SchemaProperty::getClosedRange, SchemaProperty::getClosedTargetAssertedSize).containsExactly(false, null);
+                assertThat(property(schema, "p")).extracting(SchemaProperty::getClosedTarget, SchemaProperty::getClosedTargetAssertedSize).containsExactly(false, null);
             }
             default -> {
-                // checked for p and r (q has a closed domain); the messages name the target class
+                // checked for p and r (q has a closed source); the messages name the target class
                 for (String[] link : List.of(new String[]{"p", "B"}, new String[]{"p", "C"}, new String[]{"r", "B"})) {
-                    assertThat(target(schema, link[0], link[1])).extracting(SchemaPropertyLinkedClassDetails::getClosedDomain, SchemaPropertyLinkedClassDetails::getClosedSourceAssertedSize)
+                    assertThat(target(schema, link[0], link[1])).extracting(SchemaPropertyLinkedClassDetails::getClosedSource, SchemaPropertyLinkedClassDetails::getClosedSourceAssertedSize)
                             .containsExactly(false, size);
                 }
                 assertThat(messages).extracting(SchemaExtractorMessage::getEntity, SchemaExtractorMessage::getRelatedEntity)
                         .containsExactlyInAnyOrder(tuple(NS + "p", NS + "B"), tuple(NS + "p", NS + "C"), tuple(NS + "r", NS + "B"));
-                assertThat(targetClosedDomain(schema, "q", "B")).isTrue();
+                assertThat(targetClosedSource(schema, "q", "B")).isTrue();
             }
         }
     }
@@ -187,9 +187,9 @@ class SchemaExtractorClosedSourceTargetTest {
         property.setSourceClasses(new ArrayList<>(List.of(new SchemaExtractorClassNodeInfo(NS + "A", RDF.type.getURI(), false))));
         Schema schema = new Schema();
 
-        extractor.determinePropertyClosedDomains(schema, property, request, 1);
+        extractor.determinePropertyClosedSources(schema, property, request, 1);
 
-        assertThat(property.getIsClosedDomain()).as(scenario).isFalse();
+        assertThat(property.getIsClosedSource()).as(scenario).isFalse();
         assertThat(property.getClosedSourceAssertedSize()).as(scenario).isEqualTo(size);
         List<SchemaExtractorMessage> messages = schema.getMessages();
         assertThat(messages).as(scenario).hasSize(typeQueryFails ? 2 : 1)
@@ -270,8 +270,8 @@ class SchemaExtractorClosedSourceTargetTest {
         return model;
     }
 
-    private static void assertClosed(SchemaProperty property, boolean closedDomain, boolean closedRange) {
-        assertThat(property).extracting(SchemaProperty::getClosedDomain, SchemaProperty::getClosedRange).as(property.getFullName()).containsExactly(closedDomain, closedRange);
+    private static void assertClosed(SchemaProperty property, boolean closedSource, boolean closedTarget) {
+        assertThat(property).extracting(SchemaProperty::getClosedSource, SchemaProperty::getClosedTarget).as(property.getFullName()).containsExactly(closedSource, closedTarget);
     }
 
     private static List<Integer> assertedSizes(Schema schema) {
@@ -300,12 +300,12 @@ class SchemaExtractorClosedSourceTargetTest {
                 .orElseThrow(() -> new AssertionError("target class not found: " + property + " " + localClassName));
     }
 
-    private static Boolean sourceClosedRange(Schema schema, String property, String localClassName) {
-        return source(schema, property, localClassName).getClosedRange();
+    private static Boolean sourceClosedTarget(Schema schema, String property, String localClassName) {
+        return source(schema, property, localClassName).getClosedTarget();
     }
 
-    private static Boolean targetClosedDomain(Schema schema, String property, String localClassName) {
-        return target(schema, property, localClassName).getClosedDomain();
+    private static Boolean targetClosedSource(Schema schema, String property, String localClassName) {
+        return target(schema, property, localClassName).getClosedSource();
     }
 
     // Writes the closed marks and the messages, if -Dclosed.dump.dir is given
@@ -316,12 +316,12 @@ class SchemaExtractorClosedSourceTargetTest {
         }
         List<String> lines = new ArrayList<>();
         schema.getProperties().stream().sorted(Comparator.comparing(SchemaProperty::getFullName)).forEach(property -> {
-            lines.add(property.getFullName() + " closedDomain=" + property.getClosedDomain() + "/" + property.getClosedSourceAssertedSize()
-                    + " closedRange=" + property.getClosedRange() + "/" + property.getClosedTargetAssertedSize());
+            lines.add(property.getFullName() + " closedSource=" + property.getClosedSource() + "/" + property.getClosedSourceAssertedSize()
+                    + " closedTarget=" + property.getClosedTarget() + "/" + property.getClosedTargetAssertedSize());
             property.getSourceClasses().stream().sorted(Comparator.comparing(SchemaPropertyLinkedClassDetails::getClassFullName)).forEach(link -> lines.add("    source "
-                    + link.getClassFullName() + " closedRange=" + link.getClosedRange() + "/" + link.getClosedTargetAssertedSize()));
+                    + link.getClassFullName() + " closedTarget=" + link.getClosedTarget() + "/" + link.getClosedTargetAssertedSize()));
             property.getTargetClasses().stream().sorted(Comparator.comparing(SchemaPropertyLinkedClassDetails::getClassFullName)).forEach(link -> lines.add("    target "
-                    + link.getClassFullName() + " closedDomain=" + link.getClosedDomain() + "/" + link.getClosedSourceAssertedSize()));
+                    + link.getClassFullName() + " closedSource=" + link.getClosedSource() + "/" + link.getClosedSourceAssertedSize()));
         });
         schema.getMessages().stream().map(message -> message.getMessageLevel() + " " + message.getFunctionalityType() + " " + message.getEntity() + " "
                 + message.getRelatedEntity() + " " + message.getQueryName() + " " + message.getMessage()).sorted().forEach(lines::add);
