@@ -106,6 +106,7 @@ public class SchemaConstants {
     public static final String SPARQL_QUERY_BINDING_NAME_OBJECT_FILTER = "<objectFilter>";
     public static final String SPARQL_QUERY_BINDING_NAME_INSTANCE_FILTER = "<instanceFilter>";
     public static final String SPARQL_QUERY_BINDING_NAME_LIMIT_CLAUSE = "<limitClause>";
+    public static final String SPARQL_QUERY_BINDING_NAME_HEALTH_CHECK_TOKEN = "<healthCheckToken>";
     public static final String SPARQL_QUERY_BINDING_NAME_RESOURCE1 = "<resource1>";
     public static final String SPARQL_QUERY_BINDING_NAME_RESOURCE2 = "<resource2>";
     public static final String SPARQL_QUERY_BINDING_NAME_VALUE = "value";

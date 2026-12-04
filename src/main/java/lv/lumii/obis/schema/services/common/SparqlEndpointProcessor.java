@@ -2,11 +2,13 @@ package lv.lumii.obis.schema.services.common;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import lombok.extern.slf4j.Slf4j;
 import lv.lumii.obis.schema.services.SchemaUtil;
@@ -29,6 +31,7 @@ import org.springframework.stereotype.Service;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
+import static lv.lumii.obis.schema.constants.SchemaConstants.SPARQL_QUERY_BINDING_NAME_HEALTH_CHECK_TOKEN;
 import static lv.lumii.obis.schema.services.extractor.v2.SchemaExtractorQueries.*;
 import static lv.lumii.obis.schema.services.extractor.v2.SchemaExtractorQueries.QueryType;
 
@@ -41,6 +44,8 @@ public class SparqlEndpointProcessor {
     private static final long HEALTH_CHECK_TIMEOUT_SECONDS = 120L;
     // 403 Forbidden (e.g. WAF on the query URL), 405 Method Not Allowed, 414 URI Too Long, 431 Request Header Fields Too Large.
     private static final Set<Integer> GET_REJECTION_STATUS_CODES = Set.of(403, 405, 414, 431);
+    // the sequence number in the health check token (unique also for two health checks in the same instant)
+    private static final AtomicLong HEALTH_CHECK_SEQUENCE = new AtomicLong();
 
     private static final String[] FALLBACK_ACCEPT_HEADERS = {
             "application/sparql-results+json",
@@ -191,6 +196,10 @@ public class SparqlEndpointProcessor {
     @Nonnull
     private QueryResponse read(@Nonnull SparqlEndpointConfig request, @Nonnull SparqlQueryBuilder queryBuilder, boolean withRetry) {
 
+        // every health check request is a new query (also the repeated requests with the fallback Accept headers), so that no cache answers it
+        if (isHealthCheck(queryBuilder.getQueryName())) {
+            queryBuilder.withContextParam(SPARQL_QUERY_BINDING_NAME_HEALTH_CHECK_TOKEN, Instant.now() + "-" + HEALTH_CHECK_SEQUENCE.incrementAndGet());
+        }
         String query = queryBuilder.build();
         if (query == null) {
             QueryResponse response = new QueryResponse();
@@ -217,7 +226,7 @@ public class SparqlEndpointProcessor {
         List<QueryResult> queryResults = null;
         ResultSet resultSet;
         QueryExecutionHTTP queryExecutor = getQueryExecutor(request.getEndpointUrl(), request.getGraphName(), sparqlQuery, request.isPostRequest(),
-                request.getAcceptHeaderForSparqlResults(), timeout, request.isSkipCertificateValidation());
+                request.getAcceptHeaderForSparqlResults(), timeout, request.isSkipCertificateValidation(), isHealthCheck(queryName));
         try {
             resultSet = queryExecutor.execSelect();
             if (attempt > 1) {
@@ -315,6 +324,10 @@ public class SparqlEndpointProcessor {
         return retried;
     }
 
+    private static boolean isHealthCheck(@Nonnull String queryName) {
+        return ENDPOINT_HEALTH_CHECK.name().equals(queryName);
+    }
+
     // GET refusals caused by the request itself (WAF rule on the URL, method not allowed, URL or request line too long) that POST can avoid.
     private static boolean isGetRejection(@Nonnull SparqlEndpointConfig request, @Nonnull Exception e) {
         return !request.isPostRequest() && Boolean.TRUE.equals(request.getPostMethodAvailable())
@@ -378,11 +391,17 @@ public class SparqlEndpointProcessor {
      * a SPARQL results Content-Type when an endpoint omits it, which would be wrong for CONSTRUCT/DESCRIBE responses.
      */
     private QueryExecutionHTTP getQueryExecutor(@Nonnull String endpointUrl, @Nullable String graphName, @Nonnull String query, boolean isPostMethod,
-                                                @Nullable String acceptHeaderForSparqlResults, @Nullable Long timeout, boolean skipCertificateValidation) {
+                                                @Nullable String acceptHeaderForSparqlResults, @Nullable Long timeout, boolean skipCertificateValidation,
+                                                boolean healthCheck) {
 
         HttpClient httpClient = skipCertificateValidation ? TrustAllCertificatesHttpClient.get() : HttpEnv.getHttpClient(endpointUrl, null);
         QueryExecutionHTTPBuilder builder = QueryExecutionHTTP.create().endpoint(endpointUrl).queryString(query)
                 .httpClient(new SparqlResponseHttpClient(httpClient));
+
+        // a health check must reach the endpoint: no cached answer (the regular queries keep their headers)
+        if (healthCheck) {
+            builder = builder.httpHeader("Cache-Control", "no-cache, no-store");
+        }
 
         // If no MIME type is configured, leave the Accept header unset so the SPARQL client uses its default content negotiation.
         if (StringUtils.isNotEmpty(acceptHeaderForSparqlResults)) {

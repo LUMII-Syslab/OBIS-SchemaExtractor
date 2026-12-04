@@ -21,6 +21,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Predicate;
+import java.util.regex.Pattern;
 
 /**
  * A SPARQL endpoint (SPARQL protocol, GET and POST form requests) on a free local port, answering from an in-memory Jena model.
@@ -30,6 +31,7 @@ import java.util.function.Predicate;
 public class InMemorySparqlEndpoint implements AutoCloseable {
 
     private static final String HEALTH_CHECK_QUERY = "SELECT * WHERE {?a ?b ?c} LIMIT 1";
+    private static final Pattern HEALTH_CHECK_QUERY_WITH_TOKEN = Pattern.compile("SELECT \\(\"[^\"]*\" AS \\?probe\\) WHERE \\{\\?a \\?b \\?c\\} LIMIT 1");
 
     private final Model model;
     private final HttpServer server;
@@ -39,6 +41,9 @@ public class InMemorySparqlEndpoint implements AutoCloseable {
     private final Map<Predicate<String>, Long> delays = new LinkedHashMap<>();
     private final List<Predicate<String>> failingOnceQueries = new ArrayList<>();
     private final Map<Predicate<String>, List<Long>> successiveDelays = new LinkedHashMap<>();
+    private final List<String> healthCheckQueries = Collections.synchronizedList(new ArrayList<>());
+    // the Cache-Control request header of every request ("-" if none), with "health " or "query " in front
+    private final List<String> cacheControlHeaders = Collections.synchronizedList(new ArrayList<>());
 
     public InMemorySparqlEndpoint(Model model) throws IOException {
         this.model = model;
@@ -88,6 +93,14 @@ public class InMemorySparqlEndpoint implements AutoCloseable {
         return new ArrayList<>(executedQueries);
     }
 
+    public List<String> getHealthCheckQueries() {
+        return new ArrayList<>(healthCheckQueries);
+    }
+
+    public List<String> getCacheControlHeaders() {
+        return new ArrayList<>(cacheControlHeaders);
+    }
+
     private void handle(HttpExchange exchange) throws IOException {
         try {
             String query = readQuery(exchange);
@@ -95,8 +108,12 @@ public class InMemorySparqlEndpoint implements AutoCloseable {
                 send(exchange, 400, "text/plain", "no query");
                 return;
             }
-            boolean healthCheck = HEALTH_CHECK_QUERY.equals(query.trim());
-            if (!healthCheck) {
+            boolean healthCheck = HEALTH_CHECK_QUERY.equals(query.trim()) || HEALTH_CHECK_QUERY_WITH_TOKEN.matcher(query.trim()).matches();
+            String cacheControl = exchange.getRequestHeaders().getFirst("Cache-Control");
+            cacheControlHeaders.add((healthCheck ? "health " : "query ") + (cacheControl == null ? "-" : cacheControl));
+            if (healthCheck) {
+                healthCheckQueries.add(query);
+            } else {
                 executedQueries.add(query);
                 for (Map.Entry<Predicate<String>, Long> delay : delays.entrySet()) {
                     if (delay.getKey().test(query)) {
