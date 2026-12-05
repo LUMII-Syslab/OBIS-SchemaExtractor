@@ -26,6 +26,8 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import java.io.FileInputStream;
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
@@ -876,7 +878,7 @@ public class SchemaExtractor {
                     property.setBlankNodeSubjects(blankNodeSubjects.get(property.getPropertyName()));
                 }
             }
-            if (calculateBlankNodeObjects && (property.getObjectTripleCount() == null || property.getObjectTripleCount() != 0)) {
+            if (calculateBlankNodeObjects && isNotFalse(nonLiteralObjectsExistence(property))) {
                 if (blankNodeObjects.isEmpty()) {
                     determinePropertyBlankNodeObjects(schema, property, request);
                 } else {
@@ -955,7 +957,7 @@ public class SchemaExtractor {
             switch (request.getCalculateCardinalities()) {
                 case propertyLevelOnly:
                     determinePropertyMaxCardinality(schema, property, request, totalCountOfProperties);
-                    if (property.getObjectTripleCount() != null && property.getObjectTripleCount() != 0) {
+                    if (isTrue(nonLiteralObjectsExistence(property))) {
                         determinePropertyInverseMaxCardinality(schema, property, request, totalCountOfProperties);
                     }
                     break;
@@ -963,7 +965,7 @@ public class SchemaExtractor {
                     determinePropertyMaxCardinality(schema, property, request, totalCountOfProperties);
                     determinePropertySourceMaxCardinality(schema, property, request, totalCountOfProperties);
                     determinePropertySourceMinCardinality(schema, property, request, totalCountOfProperties);
-                    if (property.getObjectTripleCount() != null && property.getObjectTripleCount() != 0) {
+                    if (isTrue(nonLiteralObjectsExistence(property))) {
                         determinePropertyInverseMaxCardinality(schema, property, request, totalCountOfProperties);
                         determinePropertyTargetsInverseMinCardinality(schema, property, request, totalCountOfProperties);
                         determinePropertyTargetsInverseMaxCardinality(schema, property, request, totalCountOfProperties);
@@ -981,19 +983,19 @@ public class SchemaExtractor {
         log.info(request.getCorrelationId() + " - determinePropertyValueTripleCounts [" + property.getPropertyName() + "]");
 
         determinePropertyValueCounts(schema, property, null, request, true, true);
+        determinePropertyObjectTripleRatio(schema, property, null, request);
     }
 
     // Reads the URL and/or literal value counts of a property (sourceClass == null) or of a property in a source class context.
-    // Both counts are read before any failure is reported. A failed count is estimated as total - (the other count) only when the other count
-    // succeeded and the full total triple count is known (not a partial count with a count base); otherwise the existence check query is used.
+    // Both counts are read before any failure is handled. If both counts fail, both existence checks are run first
+    // (a 0 found by one check makes the other count estimable from the total).
     private void determinePropertyValueCounts(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable SchemaExtractorClassNodeInfo sourceClass,
                                               @Nonnull SchemaExtractorRequestDto request, boolean readObjects, boolean readLiterals) {
-        Long objectCount = nonNegativeCount(sourceClass == null ? property.getObjectTripleCount() : sourceClass.getObjectTripleCount());
-        Long literalCount = nonNegativeCount(sourceClass == null ? property.getDataTripleCount() : sourceClass.getDataTripleCount());
         SparqlQueryBuilder objectFailure = null;
         SparqlQueryBuilder literalFailure = null;
 
         if (readObjects) {
+            Long objectCount;
             if (sourceClass != null && Long.valueOf(0L).equals(property.getObjectTripleCount())) {
                 objectCount = 0L;
             } else {
@@ -1010,6 +1012,7 @@ public class SchemaExtractor {
             }
         }
         if (readLiterals) {
+            Long literalCount;
             if (sourceClass != null && Long.valueOf(0L).equals(property.getDataTripleCount())) {
                 literalCount = 0L;
             } else {
@@ -1026,48 +1029,69 @@ public class SchemaExtractor {
             }
         }
 
-        // the full total: the property triple count, or the triple count in the source class context if it is not a partial count
+        boolean bothFailed = objectFailure != null && literalFailure != null;
+        if (bothFailed) {
+            checkPropertyValueCount(schema, property, sourceClass, request, false);
+            checkPropertyValueCount(schema, property, sourceClass, request, true);
+        }
+        if (objectFailure != null) {
+            finishFailedPropertyValueCount(schema, property, sourceClass, request, false, bothFailed, objectFailure);
+        }
+        if (literalFailure != null) {
+            finishFailedPropertyValueCount(schema, property, sourceClass, request, true, bothFailed, literalFailure);
+        }
+    }
+
+    // A failed count is estimated as total - (the other count), if the full total triple count (not a partial count with a count base)
+    // and the other count are known; an estimated 0 is not used, if the existence check has found such values.
+    // Otherwise the failure is reported and the existence check is run (if it has not been run already).
+    private void finishFailedPropertyValueCount(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable SchemaExtractorClassNodeInfo sourceClass,
+                                                @Nonnull SchemaExtractorRequestDto request, boolean literal, boolean checked, @Nonnull SparqlQueryBuilder failedQuery) {
         Long total;
         if (sourceClass == null) {
             total = nonNegativeCount(property.getTripleCount());
         } else {
             total = sourceClass.getTripleCountBase() == null ? nonNegativeCount(sourceClass.getTripleCount()) : null;
         }
-        if (objectFailure != null && literalFailure == null) {
-            Long estimate = estimatePropertyValueCount(schema, property, sourceClass, total, literalCount, objectFailure);
-            if (estimate != null) {
-                storePropertyValueCount(property, sourceClass, false, estimate);
-                objectFailure = null;
-            }
-        }
-        if (literalFailure != null && objectFailure == null) {
-            Long estimate = estimatePropertyValueCount(schema, property, sourceClass, total, objectCount, literalFailure);
-            if (estimate != null) {
-                storePropertyValueCount(property, sourceClass, true, estimate);
-                literalFailure = null;
-            }
-        }
-
+        Long otherCount = nonNegativeCount(propertyValueCount(property, sourceClass, !literal));
         String relatedEntity = sourceClass == null ? null : sourceClass.getClassName();
-        if (objectFailure != null) {
-            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.COUNT,
-                    property.getPropertyName(), relatedEntity, objectFailure);
-        }
-        if (literalFailure != null) {
-            if (sourceClass == null) {
-                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.COUNT,
-                        property.getPropertyName(), null, literalFailure);
-            } else {
-                addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT_URL_LITERAL,
-                        property.getPropertyName(), relatedEntity, literalFailure);
+        if (nonNegativeCount(propertyValueCount(property, sourceClass, literal)) == null && total != null && otherCount != null && otherCount <= total) {
+            long count = total - otherCount;
+            if (count > 0 || !hasExplicitPropertyValue(property, sourceClass, literal)) {
+                storePropertyValueCount(property, sourceClass, literal, count);
+                addExtractionMessage(schema, INFO, sourceClass == null ? SchemaExtractorMessage.FunctionalityType.URL_LITERAL : SchemaExtractorMessage.FunctionalityType.COUNT,
+                        property.getPropertyName(), relatedEntity, failedQuery,
+                        "Direct URL/LITERAL value count failed; the count estimated from the total and the other triple count");
+                return;
             }
         }
-        if (objectFailure != null) {
-            checkPropertyValueCount(schema, property, sourceClass, request, false);
+        addExtractionMessage(schema, sourceClass != null && literal ? INFO : NOTE,
+                sourceClass == null || literal ? SchemaExtractorMessage.FunctionalityType.URL_LITERAL : SchemaExtractorMessage.FunctionalityType.COUNT,
+                property.getPropertyName(), relatedEntity, failedQuery);
+        if (!checked) {
+            checkPropertyValueCount(schema, property, sourceClass, request, literal);
         }
-        if (literalFailure != null) {
-            checkPropertyValueCount(schema, property, sourceClass, request, true);
+    }
+
+    // the stored URL or literal value count of the property (sourceClass == null) or of the property in the source class context
+    @Nullable
+    private Long propertyValueCount(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable SchemaExtractorClassNodeInfo sourceClass, boolean literal) {
+        if (sourceClass == null) {
+            return literal ? property.getDataTripleCount() : property.getObjectTripleCount();
         }
+        return literal ? sourceClass.getDataTripleCount() : sourceClass.getObjectTripleCount();
+    }
+
+    // true if the values are known to exist: a non-zero count (-1 included), or found by the existence check in the source class context
+    private boolean hasExplicitPropertyValue(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable SchemaExtractorClassNodeInfo sourceClass, boolean literal) {
+        Long count = propertyValueCount(property, sourceClass, literal);
+        if (count != null) {
+            return count != 0;
+        }
+        if (sourceClass == null) {
+            return false;
+        }
+        return literal ? sourceClass.isLiteralObjectsKnown() : isTrue(sourceClass.getNonLiteralObjectsExistence());
     }
 
     @Nonnull
@@ -1093,18 +1117,7 @@ public class SchemaExtractor {
         return parseCount(queryResponse.getResults().get(0).getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
     }
 
-    @Nullable
-    private Long estimatePropertyValueCount(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable SchemaExtractorClassNodeInfo sourceClass,
-                                            @Nullable Long total, @Nullable Long otherCount, @Nonnull SparqlQueryBuilder failedQuery) {
-        if (total == null || otherCount == null || otherCount > total) {
-            return null;
-        }
-        addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.COUNT,
-                property.getPropertyName(), sourceClass == null ? null : sourceClass.getClassName(), failedQuery,
-                "Direct URL/LITERAL value count failed; the count estimated from the total and the other triple count");
-        return total - otherCount;
-    }
-
+    // a stored count replaces the sampled existence of URL values in the source class context
     private void storePropertyValueCount(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable SchemaExtractorClassNodeInfo sourceClass, boolean literal, long count) {
         if (sourceClass == null) {
             if (literal) {
@@ -1117,11 +1130,12 @@ public class SchemaExtractor {
             sourceClass.setLiteralObjectsKnown(false);
         } else {
             sourceClass.setObjectTripleCount(count);
+            sourceClass.setNonLiteralObjectsExistence(null);
         }
     }
 
     // the existence check after a failed count: 0 if there are no values; on the property level -1 (exists, not counted);
-    // on the source class level existing literals are only marked (no range estimate in the source class context, see hasKnownLiteralObjects)
+    // on the source class level existing values are only marked (no range estimate in the source class context, see hasKnownLiteralObjects)
     private void checkPropertyValueCount(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable SchemaExtractorClassNodeInfo sourceClass,
                                          @Nonnull SchemaExtractorRequestDto request, boolean literal) {
         SchemaExtractorQueries query;
@@ -1139,15 +1153,123 @@ public class SchemaExtractor {
                 storePropertyValueCount(property, null, literal, -1L);
             } else if (literal) {
                 sourceClass.setLiteralObjectsKnown(true);
+            } else {
+                sourceClass.setNonLiteralObjectsExistence(true);
             }
         } else if (sourceClass == null) {
-            addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_URL_LITERAL,
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.URL_LITERAL,
                     property.getPropertyName(), null, queryBuilder,
-                    literal ? "Existence for literal objects for a property remains unknown." : "Existence for non-literal objects for a property remains unknown.");
+                    literal ? "Existence check for literal objects of the property failed." : "Existence check for non-literal objects of the property failed.");
         } else {
-            addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_URL_LITERAL,
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.URL_LITERAL,
                     property.getPropertyName(), sourceClass.getClassName(), queryBuilder);
         }
+    }
+
+    // The share of URL values (objectTripleRatio) in a sample of the property values (sourceClass == null) or of the property values in the source class context,
+    // if a value count is not known. In the source class context a known 0 count is enough: the other kind of values exists (unless the source triple count is 0).
+    // The sample limits are tried from the largest to the smallest; if all of them fail, the values of the smallest sample are read and counted here.
+    private void determinePropertyObjectTripleRatio(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable SchemaExtractorClassNodeInfo sourceClass,
+                                                    @Nonnull SchemaExtractorRequestDto request) {
+        Long objectCount = nonNegativeCount(propertyValueCount(property, sourceClass, false));
+        Long literalCount = nonNegativeCount(propertyValueCount(property, sourceClass, true));
+        if (objectCount != null && literalCount != null) {
+            return;
+        }
+
+        boolean noObjects = Long.valueOf(0L).equals(objectCount);
+        boolean noLiterals = Long.valueOf(0L).equals(literalCount);
+        if (sourceClass != null && (noObjects || noLiterals)) {
+            if (!Long.valueOf(0L).equals(sourceClass.getTripleCount())) {
+                if (noObjects) {
+                    sourceClass.setLiteralObjectsExistence(true);
+                } else {
+                    sourceClass.setNonLiteralObjectsExistence(true);
+                }
+            }
+            return;
+        }
+
+        SchemaExtractorQueries query = sourceClass == null ? COUNT_PROPERTY_URL_VALUES_LIMITS : COUNT_PROPERTY_URL_VALUES_FOR_SOURCE_LIMITS;
+        String relatedEntity = sourceClass == null ? null : sourceClass.getClassName();
+        Long smallestLimit = sampleLimits.get(sampleLimits.size() - 1);
+        for (Long limit : sampleLimits) {
+            SparqlQueryBuilder queryBuilder = propertyValueQuery(request, property, sourceClass, query, query)
+                    .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
+            QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+            if (!queryResponse.hasErrors() && queryResponse.getResults().size() == 1 && queryResponse.getResults().get(0) != null) {
+                QueryResult queryResult = queryResponse.getResults().get(0);
+                Long size = parseCount(queryResult.getValue("sampleSize"));
+                Long objects = parseCount(queryResult.getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
+                if (size != null && (size == 0 || (objects != null && objects <= size))) {
+                    if (size > 0) {
+                        storePropertyValueSample(property, sourceClass, size, objects);
+                    }
+                    return;
+                }
+            }
+            if (limit.equals(smallestLimit)) {
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.URL_LITERAL,
+                        property.getPropertyName(), relatedEntity, queryBuilder);
+            }
+        }
+
+        query = sourceClass == null ? FIND_PROPERTY_VALUE_TRIPLES_WITH_LIMIT : FIND_PROPERTY_VALUE_TRIPLES_FOR_SOURCE_WITH_LIMIT;
+        SparqlQueryBuilder queryBuilder = propertyValueQuery(request, property, sourceClass, query, query)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, smallestLimit.toString());
+        QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+        if (queryResponse.hasErrors()) {
+            return;
+        }
+        long size = 0;
+        long objects = 0;
+        for (QueryResult queryResult : queryResponse.getResults()) {
+            QueryResultObject value = queryResult == null ? null : queryResult.getResultObject(SPARQL_QUERY_BINDING_NAME_Y);
+            if (value == null || value.getIsLiteral() == null) {
+                continue;
+            }
+            size++;
+            if (!value.getIsLiteral()) {
+                objects++;
+            }
+        }
+        if (size > 0) {
+            storePropertyValueSample(property, sourceClass, size, objects);
+        }
+    }
+
+    // The sampled existence of URL / literal values is set only where no count (and, in the source class context, no existence check) has given it
+    private void storePropertyValueSample(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable SchemaExtractorClassNodeInfo sourceClass, long size, long objects) {
+        BigDecimal ratio = BigDecimal.valueOf(objects).divide(BigDecimal.valueOf(size), 2, RoundingMode.HALF_UP);
+        boolean hasLiterals = objects < size;
+        boolean hasObjects = objects > 0;
+        if (sourceClass == null) {
+            property.setObjectTripleRatio(ratio);
+            if (property.getDataTripleCount() == null) {
+                property.setLiteralObjectsExistence(hasLiterals);
+            }
+            if (property.getObjectTripleCount() == null) {
+                property.setNonLiteralObjectsExistence(hasObjects);
+            }
+        } else {
+            sourceClass.setObjectTripleRatio(ratio);
+            if (sourceClass.getDataTripleCount() == null && !sourceClass.isLiteralObjectsKnown()) {
+                sourceClass.setLiteralObjectsExistence(hasLiterals);
+            }
+            if (sourceClass.getObjectTripleCount() == null && isNotTrue(sourceClass.getNonLiteralObjectsExistence())) {
+                sourceClass.setNonLiteralObjectsExistence(hasObjects);
+            }
+        }
+    }
+
+    // URL values of the property: known by the count (-1: exist, not counted), otherwise by the value sample (null if unknown)
+    @Nullable
+    private Boolean nonLiteralObjectsExistence(@Nonnull SchemaExtractorPropertyNodeInfo property) {
+        Long count = property.getObjectTripleCount();
+        if (count != null) {
+            return count != 0;
+        }
+        return property.getNonLiteralObjectsExistence();
     }
 
     protected void determinePropertyType(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request) {
@@ -2038,7 +2160,7 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
-                addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT_URL_LITERAL,
+                addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.URL_LITERAL,
                         property.getPropertyName(), null, queryBuilder);
                 continue;
             }
@@ -2069,7 +2191,7 @@ public class SchemaExtractor {
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
             QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
-                addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT_URL_LITERAL,
+                addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.URL_LITERAL,
                         property.getPropertyName(), null, queryBuilder);
                 continue;
             }
@@ -2099,15 +2221,17 @@ public class SchemaExtractor {
         }
 
         // get count of URL and literal values for the specific property and for all source classes
-        boolean objectsFound = determineObjectTripleCountForAllPropertySources(schema, property, request, totalCountOfProperties);
-        boolean literalsFound = determineDataTripleCountForAllPropertySources(schema, property, request, totalCountOfProperties);
-        if (objectsFound && literalsFound) {
-            return;
-        }
+        determineObjectTripleCountForAllPropertySources(schema, property, request, totalCountOfProperties);
+        determineDataTripleCountForAllPropertySources(schema, property, request, totalCountOfProperties);
 
-        // get the missing counts for the specific property and specific source
+        // get the missing counts (also for source classes missing from a successful grouped answer) and the value sample for the specific property and specific source
         for (SchemaExtractorClassNodeInfo sourceClass : property.getSourceClasses()) {
-            determinePropertyValueCounts(schema, property, sourceClass, request, !objectsFound, !literalsFound);
+            boolean readObjects = nonNegativeCount(sourceClass.getObjectTripleCount()) == null;
+            boolean readLiterals = nonNegativeCount(sourceClass.getDataTripleCount()) == null;
+            if (readObjects || readLiterals) {
+                determinePropertyValueCounts(schema, property, sourceClass, request, readObjects, readLiterals);
+                determinePropertyObjectTripleRatio(schema, property, sourceClass, request);
+            }
         }
     }
 
@@ -2648,7 +2772,7 @@ public class SchemaExtractor {
         property.setClosedTargetAssertedSize(null);
         // check if there is any triple with a non-literal object without bound class
         if (property.getTargetClasses().isEmpty()) {
-            property.setIsClosedTarget((property.getObjectTripleCount() != null && property.getObjectTripleCount() != 0) ? Boolean.FALSE : null);
+            property.setIsClosedTarget(isTrue(nonLiteralObjectsExistence(property)) ? Boolean.FALSE : null);
         } else {
             property.setIsClosedTarget(Boolean.TRUE);
             boolean canEstimate = request.getEstimateClosedSourceTarget();
@@ -3845,24 +3969,28 @@ public class SchemaExtractor {
     }
 
     // true if the property (the source class, if given) has literal objects: counted, or found but not counted
-    // (the property data triple count -1, or literalObjectsKnown of a source class)
+    // (the property data triple count -1, or literalObjectsKnown of a source class), or found in the value sample (if there is no count)
     private static boolean hasKnownLiteralObjects(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable SchemaExtractorClassNodeInfo sourceClass) {
         if (sourceClass != null) {
-            return sourceClass.isLiteralObjectsKnown() || isNonZero(sourceClass.getDataTripleCount());
+            return sourceClass.isLiteralObjectsKnown() || hasKnownLiteralObjects(sourceClass.getDataTripleCount(), sourceClass.getLiteralObjectsExistence());
         }
-        if (isNonZero(property.getDataTripleCount())) {
+        if (hasKnownLiteralObjects(property.getDataTripleCount(), property.getLiteralObjectsExistence())) {
             return true;
         }
         for (SchemaExtractorClassNodeInfo propertySourceClass : property.getSourceClasses()) {
-            if (propertySourceClass.isLiteralObjectsKnown() || isNonZero(propertySourceClass.getDataTripleCount())) {
+            if (propertySourceClass.isLiteralObjectsKnown() || hasKnownLiteralObjects(propertySourceClass.getDataTripleCount(), propertySourceClass.getLiteralObjectsExistence())) {
                 return true;
             }
         }
         return false;
     }
 
-    private static boolean isNonZero(@Nullable Long count) {
-        return count != null && count != 0;
+    // the count -1 (exists, not counted) and the sampled existence (used only if there is no count) are known literal objects
+    private static boolean hasKnownLiteralObjects(@Nullable Long count, @Nullable Boolean sampledExistence) {
+        if (count != null) {
+            return count != 0;
+        }
+        return isTrue(sampledExistence);
     }
 
     // The asserted size of the checked candidate (null, or the estimate -1) is given to the class of the property (a property level check),
@@ -4390,6 +4518,7 @@ public class SchemaExtractor {
             if (propertyData.getObjectTripleCount() != null && propertyData.getObjectTripleCount() != -1) {
                 property.setObjectTripleCount(propertyData.getObjectTripleCount());
             }
+            property.setObjectTripleRatio(propertyData.getObjectTripleRatio());
             property.setBlankNodeObjects(propertyData.getBlankNodeObjects());
             property.setBlankNodeSubjects(propertyData.getBlankNodeSubjects());
             property.setDistinctSubjectsCount(propertyData.getDistinctSubjectsCount());
@@ -4425,18 +4554,21 @@ public class SchemaExtractor {
     }
 
     protected List<SchemaPropertyLinkedClassDetails> convertInternalDtoToApiDto(@Nonnull List<SchemaExtractorClassNodeInfo> internalDtos) {
-        return sortPropertyLinkedClassesByImportanceIndexAndTripleCount(
-                internalDtos.stream()
-                        .map(internalDto -> new SchemaPropertyLinkedClassDetails(
-                                internalDto.getClassName(),
-                                internalDto.getTripleCount(), internalDto.getTripleCountBase(), internalDto.getDataTripleCount(), internalDto.getObjectTripleCount(),
-                                internalDto.getDistinctSubjectsCount(), internalDto.getDistinctObjectsCount(),
-                                internalDto.getIsClosedSource(), internalDto.getClosedSourceAssertedSize(), internalDto.getIsClosedTarget(), internalDto.getClosedTargetAssertedSize(),
-                                internalDto.getIsPrincipal(), internalDto.getPrincipalAssertedSize(),
-                                internalDto.getMinCardinality(), internalDto.getMinCardinalityAssertionSize(), internalDto.getMaxCardinality(), internalDto.getMaxCardinalityAssertionSize(),
-                                internalDto.getMinInverseCardinality(), internalDto.getMinInverseCardinalityAssertionSize(), internalDto.getMaxInverseCardinality(), internalDto.getMaxInverseCardinalityAssertionSize(),
-                                internalDto.getImportanceIndex(), internalDto.getDataTypes())).
-                        collect(Collectors.toList()));
+        List<SchemaPropertyLinkedClassDetails> linkedClasses = new ArrayList<>();
+        for (SchemaExtractorClassNodeInfo internalDto : internalDtos) {
+            SchemaPropertyLinkedClassDetails details = new SchemaPropertyLinkedClassDetails(
+                    internalDto.getClassName(),
+                    internalDto.getTripleCount(), internalDto.getTripleCountBase(), internalDto.getDataTripleCount(), internalDto.getObjectTripleCount(),
+                    internalDto.getDistinctSubjectsCount(), internalDto.getDistinctObjectsCount(),
+                    internalDto.getIsClosedSource(), internalDto.getClosedSourceAssertedSize(), internalDto.getIsClosedTarget(), internalDto.getClosedTargetAssertedSize(),
+                    internalDto.getIsPrincipal(), internalDto.getPrincipalAssertedSize(),
+                    internalDto.getMinCardinality(), internalDto.getMinCardinalityAssertionSize(), internalDto.getMaxCardinality(), internalDto.getMaxCardinalityAssertionSize(),
+                    internalDto.getMinInverseCardinality(), internalDto.getMinInverseCardinalityAssertionSize(), internalDto.getMaxInverseCardinality(), internalDto.getMaxInverseCardinalityAssertionSize(),
+                    internalDto.getImportanceIndex(), internalDto.getDataTypes());
+            details.setObjectTripleRatio(internalDto.getObjectTripleRatio());
+            linkedClasses.add(details);
+        }
+        return sortPropertyLinkedClassesByImportanceIndexAndTripleCount(linkedClasses);
     }
 
     protected List<DataType> convertInternalDataTypesToApiDto(@Nonnull List<SchemaExtractorDataTypeInfo> internalDtos) {
@@ -5356,14 +5488,20 @@ public class SchemaExtractor {
         return regularQuery;
     }
 
+    // without a URL value count, the value sample decides; without both, the request setting
     private boolean calculateTargetClasses(@Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaExtractorPropertyNodeInfo property) {
-        if (property.getObjectTripleCount() != null && property.getObjectTripleCount() != 0)
-            return true;
-        if (property.getTripleCount() != null && property.getTripleCount().equals(property.getDataTripleCount()))
+        Long objectCount = property.getObjectTripleCount();
+        if (objectCount != null) {
+            return objectCount != 0;
+        }
+        if (property.getTripleCount() != null && property.getTripleCount().equals(property.getDataTripleCount())) {
             return false;
-        if (property.getObjectTripleCount() == null && request.getCrossCheckTargetClassesOnNonLiteralPropertyObjectCheckFailure())
-            return true;
-        return false;
+        }
+        Boolean sampledExistence = property.getNonLiteralObjectsExistence();
+        if (sampledExistence != null) {
+            return sampledExistence;
+        }
+        return request.getCrossCheckTargetClassesOnNonLiteralPropertyObjectCheckFailure();
     }
 
 }
