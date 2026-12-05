@@ -34,7 +34,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
 /**
- * Property-property relation checks (#505, development-plus 955fa15, be93db4 and 3c5306d) against an in-memory SPARQL endpoint, where selected
+ * Property-property relation checks against an in-memory SPARQL endpoint, where selected
  * queries fail. P is the reference property, Q the other property.
  * Data: s1..s3 -a-> o1..o3; s1, s2, w0..w3 -b-> literal; o1, o2 -c-> t1, t2; x1 -d-> o1; s1 -m-> o1, s2 -m-> literal;
  * g0..g1499 -big-> h0..h1499 and -e-> literal; w0..w3 -sm-> k0..k3; s1 and a blank node -r-> literal; s1 rdf:type K.
@@ -113,7 +113,7 @@ class SchemaExtractorPropertyRelationChecksTest {
         assertThat(link(property(schema, "sm"), OUTGOING, "b")).isEqualTo(link("b", null, null));
         // the first failed single instance query is reported once per reference property and relation type
         assertThat(messages(schema, NOTE, "a")).filteredOn(message -> isType(message, "STRUCT_INSTANCE")).extracting(SchemaExtractorMessage::getQueryName, SchemaExtractorMessage::getMessage)
-                .containsExactly(tuple("FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES", "Property relation instance check: outgoing"));
+                .containsExactly(tuple("FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES", "Context: common subjects for properties"));
         if (mode == SchemaExtractorRequestDto.PropertyRelationsCheckMode.limits) {
             // a, m and sm stay incomplete: a and m keep the instance based 5, sm gets 2 (2 unresolved pairs of 10 properties)
             assertThat(quality(property(schema, "a"), OUTGOING)).isEqualTo(5);

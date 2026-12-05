@@ -44,7 +44,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
 /**
- * Extractor message model (#428, development-plus cee0a1f and c0d4320) against an in-memory SPARQL endpoint, where selected queries fail.
+ * Extractor message model against an in-memory SPARQL endpoint, where selected queries fail.
  * A query fails by its name: its template gets a marker, and the endpoint rejects the queries with a marker. Every message has to be listed
  * in message-catalogue.tsv (query name, severity, functionality, message text - the columns A, B, C, F of the maintainer's query catalogue).
  * With -Dmessages.dump.dir=folder every scenario writes its messages and its schema to files, so that two builds can be compared with a diff;
@@ -122,7 +122,7 @@ class SchemaExtractorMessageModelTest {
         Schema schema = run("existence-only-" + mode, request);
 
         assertThat(schema.getMessages()).extracting(SchemaExtractorMessage::getMessage).contains("Property source triple count unavailable", "Property target triple count unavailable",
-                "Property follower triple count unavailable", "Property outgoing property triple count unavailable");
+                "Property follower triple count unavailable", "Property common subject triple count unavailable");
     }
 
     // the existence checks and the class links work: the pair, intersection and property relation counts fail
@@ -352,7 +352,7 @@ class SchemaExtractorMessageModelTest {
         if (sample.equals("instances")) {
             assertThat(messages(schema, FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES)).filteredOn(message -> (NS + "big").equals(message.getEntity()))
                     .extracting(SchemaExtractorMessage::getMessageLevel, this::type, SchemaExtractorMessage::getMessage)
-                    .containsExactly(tuple(NOTE, "STRUCT_INSTANCE", "Property relation instance check: outgoing"));
+                    .containsExactly(tuple(NOTE, "STRUCT_INSTANCE", "Context: common subjects for properties"));
         }
     }
 
@@ -372,7 +372,7 @@ class SchemaExtractorMessageModelTest {
                 .contains(tuple(NS + "m", NS + "n", "Query for exact property incoming property triple count (with non-literal filter) not successful. "
                         + "Using an estimate instead (from the reverse direction)."));
         assertThat(schema.getMessages()).filteredOn(message -> message.getMessageLevel() == MESSAGE && "COUNT".equals(type(message)))
-                .extracting(SchemaExtractorMessage::getMessage).hasSize(2).containsOnly("Property incoming property triple count unavailable");
+                .extracting(SchemaExtractorMessage::getMessage).hasSize(2).containsOnly("Property common object triple count unavailable");
     }
 
     // 66f5498: a class pair message names the source class (related entity) and the target class (related entity 2); a missing pair count is

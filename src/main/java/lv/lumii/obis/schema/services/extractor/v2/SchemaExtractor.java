@@ -293,7 +293,7 @@ public class SchemaExtractor {
             boolean foundClassWithInstanceCounts = true;
             if (queryResponse.hasErrors() && queryResponse.getResults().isEmpty()) {
                 if (query == FIND_CLASSES_WITH_INSTANCE_COUNT_DISTINCT) {
-                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DISTINCT, null, null, queryBuilder, "Error reading all classes with instance counts");
+                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DISTINCT, null, null, queryBuilder, "Reading classes with distinct instance counts not successful");
                 } else {
                     addExtractionMessage(schema, WARNING, SchemaExtractorMessage.FunctionalityType.STRUCT, null, null, queryBuilder, "Reading classes with instance counts not successful");
                 }
@@ -392,7 +392,7 @@ public class SchemaExtractor {
         if (queryResponse.hasErrors() && queryResponse.getResults().isEmpty()) {
             addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT,
                     null, null, queryBuilder,
-                    "Cross-check reading classes without instance count not successful");
+                    "Reading classes without instance count (as a cross-check) not successful");
             log.info(request.getCorrelationId() + String.format(" - found total %d classes with classification property %s", classesCountFromStatisticsQuery, classificationProperty));
         } else {
             // combine results of both queries
@@ -1059,15 +1059,14 @@ public class SchemaExtractor {
             long count = total - otherCount;
             if (count > 0 || !hasExplicitPropertyValue(property, sourceClass, literal)) {
                 storePropertyValueCount(property, sourceClass, literal, count);
-                addExtractionMessage(schema, INFO, sourceClass == null ? SchemaExtractorMessage.FunctionalityType.URL_LITERAL : SchemaExtractorMessage.FunctionalityType.COUNT,
+                addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.URL_LITERAL,
                         property.getPropertyName(), relatedEntity, failedQuery,
                         "Direct URL/LITERAL value count failed; the count estimated from the total and the other triple count");
                 return;
             }
         }
         addExtractionMessage(schema, sourceClass != null && literal ? INFO : NOTE,
-                sourceClass == null || literal ? SchemaExtractorMessage.FunctionalityType.URL_LITERAL : SchemaExtractorMessage.FunctionalityType.COUNT,
-                property.getPropertyName(), relatedEntity, failedQuery);
+                SchemaExtractorMessage.FunctionalityType.URL_LITERAL, property.getPropertyName(), relatedEntity, failedQuery);
         if (!checked) {
             checkPropertyValueCount(schema, property, sourceClass, request, literal);
         }
@@ -1159,7 +1158,8 @@ public class SchemaExtractor {
         } else if (sourceClass == null) {
             addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.URL_LITERAL,
                     property.getPropertyName(), null, queryBuilder,
-                    literal ? "Existence check for literal objects of the property failed." : "Existence check for non-literal objects of the property failed.");
+                    literal ? "Existence of literal objects for a property has not been established by a direct query"
+                            : "Existence of non-literal objects for a property has not been established by a direct query");
         } else {
             addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.URL_LITERAL,
                     property.getPropertyName(), sourceClass.getClassName(), queryBuilder);
@@ -1447,7 +1447,7 @@ public class SchemaExtractor {
                 String side = direction == LinkedClassType.SOURCE ? "subject" : "object";
                 if (withCounts) {
                     addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT, property.getPropertyName(), null, queryBuilder,
-                            "Direct " + side + " class retrieval for a property failed. Other methods to establish " + side + " classes for a property shall be tried.");
+                            (direction == LinkedClassType.SOURCE ? "Subject" : "Object") + " class retrieval for a property failed. Other methods attempted.");
                 } else {
                     addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT, property.getPropertyName(), null, queryBuilder,
                             "Backup method for establishing " + side + " classes for a property without triple counts was not successful. Retrieval of " + side
@@ -1925,7 +1925,7 @@ public class SchemaExtractor {
         List<String> instances = readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
         if (instances == null) {
             addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, property.getPropertyName(), null, queryBuilder,
-                    "Property " + (direction == LinkedClassType.SOURCE ? "subjects" : "objects") + " enumeration not successful. The instance-based fallback can not be used.");
+                    "Property " + (direction == LinkedClassType.SOURCE ? "subject" : "object") + " enumeration not successful. The instance-based fallback can not be used.");
         }
         return instances;
     }
@@ -3328,7 +3328,12 @@ public class SchemaExtractor {
         boolean nonLiteral = queryBuilder.getQueryName().endsWith("_NONLITERAL");
         String estimateText = "Query for exact property " + relation + " triple count" + (nonLiteral ? " (with non-literal filter)" : "")
                 + " not successful. Using an estimate instead (from the reverse direction).";
-        String unavailableText = "Property " + relation + " triple count unavailable" + (nonLiteral ? " (via a query with non-literal filter)" : "");
+        String unavailableRelation = switch (linkType) {
+            case outgoing -> "common subject";
+            case incoming -> "common object";
+            case follower -> "follower";
+        };
+        String unavailableText = "Property " + unavailableRelation + " triple count unavailable" + (nonLiteral ? " (via a query with non-literal filter)" : "");
         if (count != null) {
             link.setTripleCount(count);
             link.setTripleCountBase(null);
@@ -3357,20 +3362,25 @@ public class SchemaExtractor {
     }
 
     // Instance batches of the reference population; the outgoing properties of the subjects (outgoing) or objects (followers) of P, or the incoming
-    // properties of the objects of P (incoming). The failed single instance query is reported with the relation type.
+    // properties of the objects of P (incoming). The failed single instance query is reported with the context of the relation (common subjects, common objects or followers).
     @Nonnull
     private Set<String> executePropertyRelationInstanceBatches(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
                                                                @Nonnull Set<String> otherProperties, @Nonnull SchemaExtractorPropertyNodeInfo property,
                                                                @Nonnull List<String> instances, @Nonnull Map<String, Long> instanceCounts,
                                                                @Nonnull Set<String> reportedProperties, @Nonnull SchemaExtractorRequestDto request,
                                                                @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
+        String message = switch (linkType) {
+            case outgoing -> "Context: common subjects for properties";
+            case incoming -> "Context: common objects for properties";
+            case follower -> "Context: property followers";
+        };
         SchemaExtractorQueries query = selectInstancePropertiesQuery(request,
                 linkType == SchemaExtractorPropertyRelatedPropertyInfo.LinkType.incoming ? LinkedClassType.TARGET : LinkedClassType.SOURCE);
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_VALUES, request.getIncludedProperties().isEmpty()
                         ? StringUtils.EMPTY : buildValuesClause(properties.keySet(), SPARQL_QUERY_BINDING_NAME_PROPERTY));
         return executeInstanceBatches(schema, queryBuilder, instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, otherProperties, instanceCounts,
-                property.getPropertyName(), reportedProperties, "Property relation instance check: " + linkType, request);
+                property.getPropertyName(), reportedProperties, message, request);
     }
 
     // The instances of the reference population: the subjects (outgoing) or the objects (incoming, followers) of P; the literal objects are excluded

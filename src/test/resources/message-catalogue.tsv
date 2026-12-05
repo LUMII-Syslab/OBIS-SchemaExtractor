@@ -14,23 +14,23 @@ CHECK_PROPERTY_FOLLOWER_TRIPLES	MESSAGE	COUNT	Property follower triple count una
 CHECK_PROPERTY_FOLLOWER_TRIPLES_DISTINCT	MESSAGE	COUNT	Property follower triple count unavailable
 CHECK_PROPERTY_INCOMING_PROPERTY	MESSAGE	STRUCT_PP	
 CHECK_PROPERTY_INCOMING_PROPERTY_NONLITERAL	MESSAGE	STRUCT_PP	
-CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES	MESSAGE	COUNT	Property incoming property triple count unavailable
+CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES	MESSAGE	COUNT	Property common object triple count unavailable
 CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES	NOTE	COUNT	Query for exact property incoming property triple count not successful. Using an estimate instead (from the reverse direction).
-CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_DISTINCT	MESSAGE	COUNT	Property incoming property triple count unavailable
+CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_DISTINCT	MESSAGE	COUNT	Property common object triple count unavailable
 CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_DISTINCT	NOTE	COUNT	Query for exact property incoming property triple count not successful. Using an estimate instead (from the reverse direction).
-CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_DISTINCT_NONLITERAL	MESSAGE	COUNT	Property incoming property triple count unavailable (via a query with non-literal filter)
+CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_DISTINCT_NONLITERAL	MESSAGE	COUNT	Property common object triple count unavailable (via a query with non-literal filter)
 CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_DISTINCT_NONLITERAL	NOTE	COUNT	Query for exact property incoming property triple count (with non-literal filter) not successful. Using an estimate instead (from the reverse direction).
-CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_NONLITERAL	MESSAGE	COUNT	Property incoming property triple count unavailable (via a query with non-literal filter)
+CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_NONLITERAL	MESSAGE	COUNT	Property common object triple count unavailable (via a query with non-literal filter)
 CHECK_PROPERTY_INCOMING_PROPERTY_TRIPLES_NONLITERAL	NOTE	COUNT	Query for exact property incoming property triple count (with non-literal filter) not successful. Using an estimate instead (from the reverse direction).
-CHECK_PROPERTY_LITERAL_VALUES	NOTE	URL_LITERAL	Existence check for literal objects of the property failed.
+CHECK_PROPERTY_LITERAL_VALUES	NOTE	URL_LITERAL	Existence of literal objects for a property has not been established by a direct query
 CHECK_PROPERTY_LITERAL_VALUES_FOR_SOURCE	NOTE	URL_LITERAL	
 CHECK_PROPERTY_OUTGOING_PROPERTY	MESSAGE	STRUCT_PP	
-CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES	MESSAGE	COUNT	Property outgoing property triple count unavailable
+CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES	MESSAGE	COUNT	Property common subject triple count unavailable
 CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES	NOTE	COUNT	Query for exact property outgoing property triple count not successful. Using an estimate instead (from the reverse direction).
-CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES_DISTINCT	MESSAGE	COUNT	Property outgoing property triple count unavailable
+CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES_DISTINCT	MESSAGE	COUNT	Property common subject triple count unavailable
 CHECK_PROPERTY_OUTGOING_PROPERTY_TRIPLES_DISTINCT	NOTE	COUNT	Query for exact property outgoing property triple count not successful. Using an estimate instead (from the reverse direction).
 CHECK_PROPERTY_SOURCE_TARGET_PAIR	MESSAGE	STRUCT_PAIRS	Property source and target pair can not be checked. Source and target pair possibility is assumed for property.
-CHECK_PROPERTY_URL_VALUES	NOTE	URL_LITERAL	Existence check for non-literal objects of the property failed.
+CHECK_PROPERTY_URL_VALUES	NOTE	URL_LITERAL	Existence of non-literal objects for a property has not been established by a direct query
 CHECK_PROPERTY_URL_VALUES_FOR_SOURCE	NOTE	URL_LITERAL	
 CHECK_RANGE_FOR_PAIR_SOURCE	NOTE	DOMAIN_RANGE	
 CHECK_RANGE_FOR_PROPERTY	NOTE	DOMAIN_RANGE	
@@ -49,18 +49,18 @@ COUNT_PROPERTY_LITERAL_VALUES	INFO	URL_LITERAL	Direct URL/LITERAL value count fa
 COUNT_PROPERTY_LITERAL_VALUES	NOTE	URL_LITERAL	
 COUNT_PROPERTY_LITERAL_VALUES_DISTINCT	INFO	URL_LITERAL	Direct URL/LITERAL value count failed; the count estimated from the total and the other triple count
 COUNT_PROPERTY_LITERAL_VALUES_DISTINCT	NOTE	URL_LITERAL	
-COUNT_PROPERTY_LITERAL_VALUES_FOR_SOURCE	INFO	COUNT	Direct URL/LITERAL value count failed; the count estimated from the total and the other triple count
 COUNT_PROPERTY_LITERAL_VALUES_FOR_SOURCE	INFO	URL_LITERAL	
-COUNT_PROPERTY_LITERAL_VALUES_FOR_SOURCE_DISTINCT	INFO	COUNT	Direct URL/LITERAL value count failed; the count estimated from the total and the other triple count
+COUNT_PROPERTY_LITERAL_VALUES_FOR_SOURCE	INFO	URL_LITERAL	Direct URL/LITERAL value count failed; the count estimated from the total and the other triple count
 COUNT_PROPERTY_LITERAL_VALUES_FOR_SOURCE_DISTINCT	INFO	URL_LITERAL	
+COUNT_PROPERTY_LITERAL_VALUES_FOR_SOURCE_DISTINCT	INFO	URL_LITERAL	Direct URL/LITERAL value count failed; the count estimated from the total and the other triple count
 COUNT_PROPERTY_URL_VALUES	INFO	URL_LITERAL	Direct URL/LITERAL value count failed; the count estimated from the total and the other triple count
 COUNT_PROPERTY_URL_VALUES	NOTE	URL_LITERAL	
 COUNT_PROPERTY_URL_VALUES_DISTINCT	INFO	URL_LITERAL	Direct URL/LITERAL value count failed; the count estimated from the total and the other triple count
 COUNT_PROPERTY_URL_VALUES_DISTINCT	NOTE	URL_LITERAL	
-COUNT_PROPERTY_URL_VALUES_FOR_SOURCE	INFO	COUNT	Direct URL/LITERAL value count failed; the count estimated from the total and the other triple count
-COUNT_PROPERTY_URL_VALUES_FOR_SOURCE	NOTE	COUNT	
-COUNT_PROPERTY_URL_VALUES_FOR_SOURCE_DISTINCT	INFO	COUNT	Direct URL/LITERAL value count failed; the count estimated from the total and the other triple count
-COUNT_PROPERTY_URL_VALUES_FOR_SOURCE_DISTINCT	NOTE	COUNT	
+COUNT_PROPERTY_URL_VALUES_FOR_SOURCE	INFO	URL_LITERAL	Direct URL/LITERAL value count failed; the count estimated from the total and the other triple count
+COUNT_PROPERTY_URL_VALUES_FOR_SOURCE	NOTE	URL_LITERAL	
+COUNT_PROPERTY_URL_VALUES_FOR_SOURCE_DISTINCT	INFO	URL_LITERAL	Direct URL/LITERAL value count failed; the count estimated from the total and the other triple count
+COUNT_PROPERTY_URL_VALUES_FOR_SOURCE_DISTINCT	NOTE	URL_LITERAL	
 COUNT_PROPERTY_URL_VALUES_FOR_SOURCE_LIMITS	NOTE	URL_LITERAL	
 COUNT_PROPERTY_URL_VALUES_LIMITS	NOTE	URL_LITERAL	
 COUNT_SOURCE_BLANK_VALUES_FOR_PROPERTIES	NOTE	BLANKS	
@@ -70,11 +70,11 @@ COUNT_TARGET_BLANK_VALUES_FOR_PROPERTY	NOTE	BLANKS
 FIND_CLASS_INSTANCES	NOTE	STRUCT_INSTANCE	Class sample enumeration not successful. The instance-based fallback can not be used.
 FIND_CLASS_INSTANCES	NOTE	STRUCT_INSTANCE	Small class enumeration not successful. The instance-based fallback can not be used.
 FIND_CLASSES	ERROR	STRUCT	Reading classes without instance counts not successful
-FIND_CLASSES	INFO	STRUCT	Cross-check reading classes without instance count not successful
+FIND_CLASSES	INFO	STRUCT	Reading classes without instance count (as a cross-check) not successful
 FIND_CLASSES	NOTE	STRUCT	Found N more classes than FIND_CLASSES_WITH_INSTANCE_COUNT
 FIND_CLASSES_WITH_INSTANCE_COUNT	WARNING	STRUCT	Reading classes with instance counts not successful
 FIND_CLASSES_WITH_INSTANCE_COUNT_DISTINCT	NOTE	DISTINCT	
-FIND_CLASSES_WITH_INSTANCE_COUNT_DISTINCT	NOTE	DISTINCT	Error reading all classes with instance counts
+FIND_CLASSES_WITH_INSTANCE_COUNT_DISTINCT	NOTE	DISTINCT	Reading classes with distinct instance counts not successful
 FIND_CLOSED_SOURCE_FOR_PROPERTY	NOTE	CLOSED_SOURCE_TARGET	
 FIND_CLOSED_SOURCE_FOR_PROPERTY_AND_CLASS	NOTE	CLOSED_SOURCE_TARGET	
 FIND_CLOSED_TARGET_FOR_PROPERTY	NOTE	CLOSED_SOURCE_TARGET	
@@ -148,7 +148,7 @@ FIND_PROPERTY_LITERAL_VALUES_FOR_SOURCES_DISTINCT	INFO	URL_LITERAL
 FIND_PROPERTY_MAX_CARDINALITY	NOTE	CARDINALITY	
 FIND_PROPERTY_MAX_CARDINALITY_FOR_SOURCE	NOTE	CARDINALITY	
 FIND_PROPERTY_MIN_CARDINALITY	NOTE	CARDINALITY	
-FIND_PROPERTY_OBJECTS_INSTANCES	NOTE	STRUCT_INSTANCE	Property objects enumeration not successful. The instance-based fallback can not be used.
+FIND_PROPERTY_OBJECTS_INSTANCES	NOTE	STRUCT_INSTANCE	Property object enumeration not successful. The instance-based fallback can not be used.
 FIND_PROPERTY_OBJECTS_INSTANCES_FOR_RELATIONS	NOTE	STRUCT_INSTANCE	
 FIND_PROPERTY_OUTGOING_PROPERTIES	NOTE	STRUCT_PP	
 FIND_PROPERTY_OUTGOING_PROPERTIES_DISTINCT	NOTE	STRUCT_PP	
@@ -167,23 +167,23 @@ FIND_PROPERTY_SOURCE_TRIPLE_COUNT	WARNING	COUNT	Property source triple count una
 FIND_PROPERTY_SOURCE_TRIPLE_COUNT_DISTINCT	MESSAGE	COUNT	Query for exact property source triple count not successful. Using an estimate instead.
 FIND_PROPERTY_SOURCE_TRIPLE_COUNT_DISTINCT	WARNING	COUNT	Property source triple count unavailable
 FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT	INFO	STRUCT	No source class for a property
-FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT	NOTE	STRUCT	Direct subject class retrieval for a property failed. Other methods to establish subject classes for a property shall be tried.
+FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT	NOTE	STRUCT	Subject class retrieval for a property failed. Other methods attempted.
 FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_DISTINCT	INFO	STRUCT	No source class for a property
-FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_DISTINCT	NOTE	STRUCT	Direct subject class retrieval for a property failed. Other methods to establish subject classes for a property shall be tried.
+FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_DISTINCT	NOTE	STRUCT	Subject class retrieval for a property failed. Other methods attempted.
 FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE	NOTE	STRUCT_INSTANCE	
 FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE_DISTINCT	NOTE	STRUCT_INSTANCE	
 FIND_PROPERTY_SOURCES_WITHOUT_TRIPLE_COUNT	INFO	STRUCT	Backup method for establishing subject classes for a property without triple counts was not successful. Retrieval of subject classes by other methods is in progress.
 FIND_PROPERTY_SOURCES_WITHOUT_TRIPLE_COUNT	INFO	STRUCT	No source class for a property
-FIND_PROPERTY_SUBJECTS_INSTANCES	NOTE	STRUCT_INSTANCE	Property subjects enumeration not successful. The instance-based fallback can not be used.
+FIND_PROPERTY_SUBJECTS_INSTANCES	NOTE	STRUCT_INSTANCE	Property subject enumeration not successful. The instance-based fallback can not be used.
 FIND_PROPERTY_SUBJECTS_INSTANCES_FOR_RELATIONS	NOTE	STRUCT_INSTANCE	
 FIND_PROPERTY_TARGET_TRIPLE_COUNT	MESSAGE	COUNT	Query for exact property target triple count not successful. Using an estimate instead.
 FIND_PROPERTY_TARGET_TRIPLE_COUNT	WARNING	COUNT	Property target triple count unavailable
 FIND_PROPERTY_TARGET_TRIPLE_COUNT_DISTINCT	MESSAGE	COUNT	Query for exact property target triple count not successful. Using an estimate instead.
 FIND_PROPERTY_TARGET_TRIPLE_COUNT_DISTINCT	WARNING	COUNT	Property target triple count unavailable
 FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT	INFO	STRUCT	No target class for a property
-FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT	NOTE	STRUCT	Direct object class retrieval for a property failed. Other methods to establish object classes for a property shall be tried.
+FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT	NOTE	STRUCT	Object class retrieval for a property failed. Other methods attempted.
 FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_DISTINCT	INFO	STRUCT	No target class for a property
-FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_DISTINCT	NOTE	STRUCT	Direct object class retrieval for a property failed. Other methods to establish object classes for a property shall be tried.
+FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_DISTINCT	NOTE	STRUCT	Object class retrieval for a property failed. Other methods attempted.
 FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE	NOTE	STRUCT_INSTANCE	
 FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE_DISTINCT	NOTE	STRUCT_INSTANCE	
 FIND_PROPERTY_TARGETS_WITHOUT_TRIPLE_COUNT	INFO	STRUCT	Backup method for establishing object classes for a property without triple counts was not successful. Retrieval of object classes by other methods is in progress.
@@ -191,18 +191,18 @@ FIND_PROPERTY_TARGETS_WITHOUT_TRIPLE_COUNT	INFO	STRUCT	No target class for a pro
 FIND_PROPERTY_URL_VALUES_FOR_SOURCES	INFO	URL_LITERAL	
 FIND_PROPERTY_URL_VALUES_FOR_SOURCES_DISTINCT	INFO	URL_LITERAL	
 FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES	NOTE	STRUCT_INSTANCE	
-FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES	NOTE	STRUCT_INSTANCE	Property relation instance check: incoming
+FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES	NOTE	STRUCT_INSTANCE	Context: common objects for properties
 FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES	NOTE	STRUCT_INSTANCE	Retrieval of instance incoming properties not successful. Instance-based options for determining the properties of an instance collection may be limited.
 FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES_DISTINCT	NOTE	STRUCT_INSTANCE	
-FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES_DISTINCT	NOTE	STRUCT_INSTANCE	Property relation instance check: incoming
+FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES_DISTINCT	NOTE	STRUCT_INSTANCE	Context: common objects for properties
 FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES_DISTINCT	NOTE	STRUCT_INSTANCE	Retrieval of instance incoming properties not successful. Instance-based options for determining the properties of an instance collection may be limited.
 FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES	NOTE	STRUCT_INSTANCE	
-FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES	NOTE	STRUCT_INSTANCE	Property relation instance check: follower
-FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES	NOTE	STRUCT_INSTANCE	Property relation instance check: outgoing
+FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES	NOTE	STRUCT_INSTANCE	Context: common subjects for properties
+FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES	NOTE	STRUCT_INSTANCE	Context: property followers
 FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES	NOTE	STRUCT_INSTANCE	Retrieval of instance (outgoing) properties not successful. Instance-based options for determining the properties of an instance collection may be limited.
 FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES_DISTINCT	NOTE	STRUCT_INSTANCE	
-FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES_DISTINCT	NOTE	STRUCT_INSTANCE	Property relation instance check: follower
-FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES_DISTINCT	NOTE	STRUCT_INSTANCE	Property relation instance check: outgoing
+FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES_DISTINCT	NOTE	STRUCT_INSTANCE	Context: common subjects for properties
+FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES_DISTINCT	NOTE	STRUCT_INSTANCE	Context: property followers
 FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES_DISTINCT	NOTE	STRUCT_INSTANCE	Retrieval of instance (outgoing) properties not successful. Instance-based options for determining the properties of an instance collection may be limited.
 FIND_TRIPLE_COUNT_FOR_PROPERTY	WARNING	COUNT	Triple count for a property failed
 FIND_TRIPLE_COUNT_FOR_PROPERTY_DISTINCT	NOTE	DISTINCT	

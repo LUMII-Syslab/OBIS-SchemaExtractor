@@ -24,7 +24,6 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 
-import static lv.lumii.obis.schema.services.extractor.dto.SchemaExtractorMessage.FunctionalityType.COUNT;
 import static lv.lumii.obis.schema.services.extractor.dto.SchemaExtractorMessage.FunctionalityType.URL_LITERAL;
 import static lv.lumii.obis.schema.services.extractor.dto.SchemaExtractorMessage.MessageLevel.INFO;
 import static lv.lumii.obis.schema.services.extractor.dto.SchemaExtractorMessage.MessageLevel.NOTE;
@@ -167,7 +166,7 @@ class SchemaExtractorValueCountsTest {
         assertThat(valueMessages(schema)).filteredOn(message -> message.toList().contains(NS + "p")).containsExactlyInAnyOrder(
                 tuple(NOTE, URL_LITERAL, NS + "p", null, "COUNT_PROPERTY_URL_VALUES", null),
                 tuple(NOTE, URL_LITERAL, NS + "p", null, "COUNT_PROPERTY_LITERAL_VALUES", null),
-                tuple(NOTE, URL_LITERAL, NS + "p", null, "CHECK_PROPERTY_LITERAL_VALUES", "Existence check for literal objects of the property failed."));
+                tuple(NOTE, URL_LITERAL, NS + "p", null, "CHECK_PROPERTY_LITERAL_VALUES", "Existence of literal objects for a property has not been established by a direct query"));
     }
 
     @Test
@@ -182,9 +181,9 @@ class SchemaExtractorValueCountsTest {
         assertSource(schema, "p", "B", 2L, null, 1L, 1L);
         assertSource(schema, "s", "A", 1L, null, 1L, 0L);
         assertThat(valueMessages(schema)).filteredOn(message -> message.toList().contains("COUNT_PROPERTY_URL_VALUES_FOR_SOURCE")).containsExactlyInAnyOrder(
-                tuple(INFO, COUNT, NS + "p", NS + "A", "COUNT_PROPERTY_URL_VALUES_FOR_SOURCE", ESTIMATE_TEXT),
-                tuple(INFO, COUNT, NS + "p", NS + "B", "COUNT_PROPERTY_URL_VALUES_FOR_SOURCE", ESTIMATE_TEXT),
-                tuple(INFO, COUNT, NS + "s", NS + "A", "COUNT_PROPERTY_URL_VALUES_FOR_SOURCE", ESTIMATE_TEXT));
+                tuple(INFO, URL_LITERAL, NS + "p", NS + "A", "COUNT_PROPERTY_URL_VALUES_FOR_SOURCE", ESTIMATE_TEXT),
+                tuple(INFO, URL_LITERAL, NS + "p", NS + "B", "COUNT_PROPERTY_URL_VALUES_FOR_SOURCE", ESTIMATE_TEXT),
+                tuple(INFO, URL_LITERAL, NS + "s", NS + "A", "COUNT_PROPERTY_URL_VALUES_FOR_SOURCE", ESTIMATE_TEXT));
         assertThat(executedChecks()).isEmpty();
     }
 
@@ -201,8 +200,8 @@ class SchemaExtractorValueCountsTest {
         // s has no literals: 0 from the property level, no query
         assertSource(schema, "s", "A", 1L, null, 1L, 0L);
         assertThat(valueMessages(schema)).filteredOn(message -> message.toList().contains("COUNT_PROPERTY_LITERAL_VALUES_FOR_SOURCE")).containsExactlyInAnyOrder(
-                tuple(INFO, COUNT, NS + "p", NS + "A", "COUNT_PROPERTY_LITERAL_VALUES_FOR_SOURCE", ESTIMATE_TEXT),
-                tuple(INFO, COUNT, NS + "p", NS + "B", "COUNT_PROPERTY_LITERAL_VALUES_FOR_SOURCE", ESTIMATE_TEXT));
+                tuple(INFO, URL_LITERAL, NS + "p", NS + "A", "COUNT_PROPERTY_LITERAL_VALUES_FOR_SOURCE", ESTIMATE_TEXT),
+                tuple(INFO, URL_LITERAL, NS + "p", NS + "B", "COUNT_PROPERTY_LITERAL_VALUES_FOR_SOURCE", ESTIMATE_TEXT));
         assertThat(executedChecks()).isEmpty();
     }
 
@@ -220,7 +219,7 @@ class SchemaExtractorValueCountsTest {
         assertSource(schema, "p", "A", 3L, null, null, null);
         assertSource(schema, "p", "B", 2L, null, null, null);
         assertThat(valueMessages(schema)).filteredOn(message -> message.toList().contains(NS + "p") && message.toList().contains(NS + "A")).containsExactlyInAnyOrder(
-                tuple(NOTE, COUNT, NS + "p", NS + "A", "COUNT_PROPERTY_URL_VALUES_FOR_SOURCE", null),
+                tuple(NOTE, URL_LITERAL, NS + "p", NS + "A", "COUNT_PROPERTY_URL_VALUES_FOR_SOURCE", null),
                 tuple(INFO, URL_LITERAL, NS + "p", NS + "A", "COUNT_PROPERTY_LITERAL_VALUES_FOR_SOURCE", null));
         assertThat(executedChecks()).containsOnly("CHECK_PROPERTY_URL_VALUES_FOR_SOURCE", "CHECK_PROPERTY_LITERAL_VALUES_FOR_SOURCE");
     }
@@ -262,8 +261,8 @@ class SchemaExtractorValueCountsTest {
         // B: the full source triple count 2: estimated 2 - 1
         assertSource(schema, "p", "B", 2L, null, 1L, 1L);
         assertThat(valueMessages(schema)).filteredOn(message -> message.toList().contains("COUNT_PROPERTY_URL_VALUES_FOR_SOURCE")).containsExactlyInAnyOrder(
-                tuple(NOTE, COUNT, NS + "p", NS + "A", "COUNT_PROPERTY_URL_VALUES_FOR_SOURCE", null),
-                tuple(INFO, COUNT, NS + "p", NS + "B", "COUNT_PROPERTY_URL_VALUES_FOR_SOURCE", ESTIMATE_TEXT));
+                tuple(NOTE, URL_LITERAL, NS + "p", NS + "A", "COUNT_PROPERTY_URL_VALUES_FOR_SOURCE", null),
+                tuple(INFO, URL_LITERAL, NS + "p", NS + "B", "COUNT_PROPERTY_URL_VALUES_FOR_SOURCE", ESTIMATE_TEXT));
         assertThat(executedChecks()).containsOnly("CHECK_PROPERTY_URL_VALUES_FOR_SOURCE");
     }
 
