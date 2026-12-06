@@ -65,6 +65,9 @@ public class SchemaExtractorRequestNew {
             "Can be time-consuming for larger schemas, consider appropriate propertyPropertyLinkCheckBackupMode", required = true, schema = @Schema(implementation = Boolean.class, defaultValue = "true"))
     private Boolean calculatePropertyPropertyRelations;
 
+    @Parameter(description = "Check class relations for predicates added during automatic property discovery", schema = @Schema(implementation = Boolean.class, defaultValue = "false"))
+    private Boolean checkClassPropertyRelationsForNewProperties;
+
     @Parameter(description = "Recover property-property relations using small-property instances, increasing LIMITs and samples, including singleton instance fallbacks. " +
             "limits skips individual property-pair checks; limitsPlusSimple checks unresolved pairs for existence without extra counts; " +
             "limitsPlus also counts newly confirmed individual pairs immediately, in both directions for common subjects or objects. " +
@@ -188,6 +191,13 @@ public class SchemaExtractorRequestNew {
             calculatePropertyPropertyRelations = Boolean.TRUE;
         }
         return calculatePropertyPropertyRelations;
+    }
+
+    public Boolean getCheckClassPropertyRelationsForNewProperties() {
+        if (checkClassPropertyRelationsForNewProperties == null) {
+            checkClassPropertyRelationsForNewProperties = Boolean.FALSE;
+        }
+        return checkClassPropertyRelationsForNewProperties;
     }
 
     public Boolean getCalculateSourceAndTargetPairs() {

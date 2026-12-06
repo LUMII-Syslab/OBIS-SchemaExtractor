@@ -65,6 +65,7 @@ public class SchemaExtractorRequestDto {
     private Boolean validateClassesList;
     private Boolean validatePropertiesList;
     private Boolean calculatePropertyPropertyRelations;
+    private Boolean checkClassPropertyRelationsForNewProperties;
     private PropertyRelationsCheckMode propertyPropertyLinkCheckBackupMode;
     private Boolean calculateSourceAndTargetPairs;
     private FineTuneTripleCountsMode fineTuneTripleCounts;
@@ -230,6 +231,14 @@ public class SchemaExtractorRequestDto {
             return Boolean.TRUE;
         }
         return calculatePropertyPropertyRelations;
+    }
+
+    @Nonnull
+    public Boolean getCheckClassPropertyRelationsForNewProperties() {
+        if (checkClassPropertyRelationsForNewProperties == null) {
+            return Boolean.FALSE;
+        }
+        return checkClassPropertyRelationsForNewProperties;
     }
 
     @Nonnull

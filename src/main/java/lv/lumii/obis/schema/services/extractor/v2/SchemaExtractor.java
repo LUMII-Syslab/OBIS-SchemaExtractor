@@ -925,34 +925,21 @@ public class SchemaExtractor {
             }
         }
 
-        // source and target classes of properties: the class-to-property checks are done for all properties and classes together
+        // source and target classes of properties: the class-to-property checks are done for all properties and classes together;
+        // property-property relations: after the class-to-property checks, for all properties together (the pairs are resolved after the discovery of all properties).
+        // A property list read from the endpoint (no includedProperties) is extended by the properties these checks find
         Map<SchemaClass, Boolean> classBlankInstances = new HashMap<>();
-        determineClassPropertyLinks(schema, properties, classBlankInstances, request, LinkedClassType.SOURCE);
-        // target classes: a property without non-literal objects (known from the counts) has a complete empty target class set (7) without checks;
-        // a property whose value sample found no non-literal objects is checked starting from 3 (limit based evidence from the property side)
-        Map<String, SchemaExtractorPropertyNodeInfo> targetProperties = new HashMap<>();
-        for (Map.Entry<String, SchemaExtractorPropertyNodeInfo> entry : properties.entrySet()) {
-            SchemaExtractorPropertyNodeInfo property = entry.getValue();
-            if (hasConfirmedNoNonLiteralObjects(property)) {
-                property.setTargetClassesOK(QUALITY_OK);
-            } else {
-                if (isFalse(nonLiteralObjectsExistence(property))) {
-                    property.setTargetClassesOK(QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED);
-                }
-                targetProperties.put(entry.getKey(), property);
+        Set<String> propertiesWithoutClassChecks = new HashSet<>();
+        if (request.getIncludedProperties().isEmpty()) {
+            propertiesWithoutClassChecks = expandAutomaticPropertyMappings(schema, properties, classBlankInstances, subjectsMap, objectsMap,
+                    blankNodeSubjects, blankNodeObjects, request);
+            totalCountOfProperties = properties.size();
+        } else {
+            determineClassPropertyLinks(schema, properties, classBlankInstances, request, LinkedClassType.SOURCE);
+            determinePropertyTargets(schema, properties, classBlankInstances, request, null, new HashMap<>(), new HashMap<>(), null);
+            if (isTrue(request.getCalculatePropertyPropertyRelations())) {
+                determinePropertyPropertyRelations(schema, properties, request);
             }
-        }
-        determineClassPropertyLinks(schema, targetProperties, classBlankInstances, request, LinkedClassType.TARGET);
-        // found target classes are evidence of non-literal objects against the value sample
-        for (SchemaExtractorPropertyNodeInfo property : targetProperties.values()) {
-            if (isFalse(nonLiteralObjectsExistence(property)) && !property.getTargetClasses().isEmpty()) {
-                correctSampledObjectTripleRatio(property);
-            }
-        }
-
-        // property-property relations: after the class-to-property checks, for all properties together (the pairs are resolved after the discovery of all properties)
-        if (isTrue(request.getCalculatePropertyPropertyRelations())) {
-            determinePropertyPropertyRelations(schema, properties, request);
         }
 
         // enrich property with detailed information
@@ -963,23 +950,28 @@ public class SchemaExtractor {
 
             log.info(request.getCorrelationId() + String.format(PROPERTY_PROCESSING, currentPropertyInd++, totalCountOfProperties, property.getPropertyName()));
 
-            determinePropertySourceValueTripleCounts(schema, property, request, totalCountOfProperties);
+            // an added property without the second class-to-property pass has only the class links found by the first pass: no class context enrichment
+            boolean includeClassContext = !propertiesWithoutClassChecks.contains(entry.getKey());
 
-            if (isTrue(request.getCalculateSourceAndTargetPairs()) && !hasConfirmedNoNonLiteralObjects(property)
-                    && isNotFalse(nonLiteralObjectsExistence(property))) {
-                determinePropertySourceTargetPairs(schema, property, request, totalCountOfProperties);
-            }
+            if (includeClassContext) {
+                determinePropertySourceValueTripleCounts(schema, property, request, totalCountOfProperties);
 
-            if (isTrue(SchemaExtractorRequestDto.DistinctSubjectsAndObjectsMode.yes.equals(request.getIncludeDistinctSubjectsAndObjects()))) {
-                determineDistinctPropertySubjectsOnSourceClassLevel(schema, property, request);
-                determineDistinctPropertyObjectsOnTargetClassLevel(schema, property, request);
-            }
+                if (isTrue(request.getCalculateSourceAndTargetPairs()) && !hasConfirmedNoNonLiteralObjects(property)
+                        && isNotFalse(nonLiteralObjectsExistence(property))) {
+                    determinePropertySourceTargetPairs(schema, property, request, totalCountOfProperties);
+                }
 
-            if (isTrue(request.getCalculateClosedClassSets())) {
-                determinePropertyClosedSources(schema, property, request, totalCountOfProperties);
-                determinePropertyClosedTargets(schema, property, request, totalCountOfProperties);
-                determinePropertyClosedTargetsOnSourceClassLevel(schema, property, request, totalCountOfProperties);
-                determinePropertyClosedSourcesOnTargetClassLevel(schema, property, request, totalCountOfProperties);
+                if (isTrue(SchemaExtractorRequestDto.DistinctSubjectsAndObjectsMode.yes.equals(request.getIncludeDistinctSubjectsAndObjects()))) {
+                    determineDistinctPropertySubjectsOnSourceClassLevel(schema, property, request);
+                    determineDistinctPropertyObjectsOnTargetClassLevel(schema, property, request);
+                }
+
+                if (isTrue(request.getCalculateClosedClassSets())) {
+                    determinePropertyClosedSources(schema, property, request, totalCountOfProperties);
+                    determinePropertyClosedTargets(schema, property, request, totalCountOfProperties);
+                    determinePropertyClosedTargetsOnSourceClassLevel(schema, property, request, totalCountOfProperties);
+                    determinePropertyClosedSourcesOnTargetClassLevel(schema, property, request, totalCountOfProperties);
+                }
             }
 
             if (isNotTrue(property.getIsObjectProperty())) {
@@ -989,7 +981,9 @@ public class SchemaExtractor {
                         break;
                     case propertyLevelAndClassContext:
                         determinePropertyDataTypes(schema, property, request, totalCountOfProperties);
-                        determinePropertySourceDataTypes(schema, property, request, totalCountOfProperties);
+                        if (includeClassContext) {
+                            determinePropertySourceDataTypes(schema, property, request, totalCountOfProperties);
+                        }
                         break;
                     case none:
                         // do not calculate data types
@@ -999,11 +993,11 @@ public class SchemaExtractor {
 
             }
 
-            if (isTrue(request.getCalculateDomainsAndRanges())) {
+            if (includeClassContext && isTrue(request.getCalculateDomainsAndRanges())) {
                 determineDomainsAndRanges(schema, property, schema.getClasses(), request, totalCountOfProperties);
             }
 
-            if (isFalse(SchemaExtractorRequestDto.ImportantIndexesMode.no.equals(request.getCalculateImportanceIndexes()))) {
+            if (includeClassContext && isFalse(SchemaExtractorRequestDto.ImportantIndexesMode.no.equals(request.getCalculateImportanceIndexes()))) {
                 determineImportanceIndexes(schema, property, schema.getClasses(), graphOfClasses, request, totalCountOfProperties);
             }
 
@@ -1016,18 +1010,213 @@ public class SchemaExtractor {
                     break;
                 case propertyLevelAndClassContext:
                     determinePropertyMaxCardinality(schema, property, request, totalCountOfProperties);
-                    determinePropertySourceMaxCardinality(schema, property, request, totalCountOfProperties);
-                    determinePropertySourceMinCardinality(schema, property, request, totalCountOfProperties);
+                    if (includeClassContext) {
+                        determinePropertySourceMaxCardinality(schema, property, request, totalCountOfProperties);
+                        determinePropertySourceMinCardinality(schema, property, request, totalCountOfProperties);
+                    }
                     if (isTrue(nonLiteralObjectsExistence(property))) {
                         determinePropertyInverseMaxCardinality(schema, property, request, totalCountOfProperties);
-                        determinePropertyTargetsInverseMinCardinality(schema, property, request, totalCountOfProperties);
-                        determinePropertyTargetsInverseMaxCardinality(schema, property, request, totalCountOfProperties);
+                        if (includeClassContext) {
+                            determinePropertyTargetsInverseMinCardinality(schema, property, request, totalCountOfProperties);
+                            determinePropertyTargetsInverseMaxCardinality(schema, property, request, totalCountOfProperties);
+                        }
                     }
                     break;
                 case none:
                     // do not calculate cardinalities
                 default:
                     break;
+            }
+        }
+    }
+
+    /*
+     * Property list expansion, for a property list read from the endpoint:
+     *   1) the class-to-property checks for the listed properties; the class based checks without a VALUES list also keep the links of other properties,
+     *   2) the property-property relation discovery (if calculatePropertyPropertyRelations), repeated for every found property until no new one is found,
+     *   3) the added properties: a second class-to-property pass that reuses the class based checks of the first one (checkClassPropertyRelationsForNewProperties),
+     *      otherwise only the class links found by the first pass are kept (and the class context enrichment is skipped for them),
+     *   4) the property-property pairs are resolved for the whole list.
+     * The added properties are initialized as the listed ones. Returns the added properties without the second class-to-property pass.
+     */
+    @Nonnull
+    private Set<String> expandAutomaticPropertyMappings(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
+                                                        @Nonnull Map<SchemaClass, Boolean> classBlankInstances,
+                                                        @Nullable Map<String, Long> subjectsMap, @Nullable Map<String, Long> objectsMap,
+                                                        @Nullable Map<String, Long> blankNodeSubjects, @Nullable Map<String, Long> blankNodeObjects,
+                                                        @Nonnull SchemaExtractorRequestDto request) {
+        Map<String, SchemaExtractorPropertyNodeInfo> originalProperties = new HashMap<>(properties);
+        // per class: the best quality of the class based checks without VALUES (they cover every property), and the unresolved pairs of the first pass
+        Map<SchemaClass, Integer> sourceCoverage = new HashMap<>();
+        Map<SchemaClass, Integer> targetCoverage = new HashMap<>();
+        Map<SchemaClass, Integer> sourceUnresolved = new HashMap<>();
+        Map<SchemaClass, Integer> targetUnresolved = new HashMap<>();
+        determineClassPropertyLinks(schema, originalProperties, classBlankInstances, request, LinkedClassType.SOURCE,
+                originalProperties.keySet(), sourceCoverage, sourceUnresolved, null);
+        Map<String, SchemaExtractorPropertyNodeInfo> firstTargetProperties = determinePropertyTargets(schema, originalProperties, classBlankInstances, request,
+                originalProperties.keySet(), targetCoverage, targetUnresolved, null);
+
+        // the properties found by the class based checks are the class links of the properties not in the list
+        Set<String> newPropertyNames = new LinkedHashSet<>();
+        for (LinkedClassType direction : List.of(LinkedClassType.SOURCE, LinkedClassType.TARGET)) {
+            for (SchemaClass clazz : schema.getClasses()) {
+                for (String propertyName : getClassPropertyLinks(clazz, direction).keySet()) {
+                    if (!originalProperties.containsKey(propertyName)) {
+                        newPropertyNames.add(propertyName);
+                    }
+                }
+            }
+        }
+        Map<String, SchemaExtractorPropertyNodeInfo> additions = new LinkedHashMap<>();
+        for (String propertyName : newPropertyNames) {
+            addProperty(propertyName, null, properties, request);
+            SchemaExtractorPropertyNodeInfo property = properties.get(propertyName);
+            additions.put(propertyName, property);
+            initializeDiscoveredProperty(schema, property, properties, subjectsMap, objectsMap, blankNodeSubjects, blankNodeObjects, request);
+        }
+
+        boolean checkPropertyRelations = isTrue(request.getCalculatePropertyPropertyRelations());
+        if (checkPropertyRelations) {
+            discoverPropertyPropertyRelations(schema, properties, additions, subjectsMap, objectsMap, blankNodeSubjects, blankNodeObjects, request);
+        }
+
+        Set<String> withoutClassChecks = new HashSet<>();
+        if (!additions.isEmpty()) {
+            if (isTrue(request.getCheckClassPropertyRelationsForNewProperties())) {
+                determineClassPropertyLinks(schema, additions, classBlankInstances, request, LinkedClassType.SOURCE,
+                        null, sourceCoverage, sourceUnresolved, originalProperties.size());
+                determinePropertyTargets(schema, additions, classBlankInstances, request, null, targetCoverage, targetUnresolved, firstTargetProperties.size());
+            } else {
+                retainObservedClassLinks(schema, additions, sourceCoverage, request, LinkedClassType.SOURCE);
+                retainObservedClassLinks(schema, additions, targetCoverage, request, LinkedClassType.TARGET);
+                withoutClassChecks.addAll(additions.keySet());
+            }
+        }
+        if (checkPropertyRelations) {
+            completePropertyPropertyRelations(schema, properties, request);
+        }
+        return withoutClassChecks;
+    }
+
+    // Target classes: a property without non-literal objects (known from the counts) has a complete empty target class set (7) without checks;
+    // a property whose value sample found no non-literal objects is checked starting from 3 (limit based evidence from the property side).
+    // The parameters after the request are those of determineClassPropertyLinks. Returns the checked properties
+    @Nonnull
+    private Map<String, SchemaExtractorPropertyNodeInfo> determinePropertyTargets(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
+                                                                                @Nonnull Map<SchemaClass, Boolean> classBlankInstances, @Nonnull SchemaExtractorRequestDto request,
+                                                                                @Nullable Set<String> knownPropertyNames, @Nonnull Map<SchemaClass, Integer> classCoverage,
+                                                                                @Nonnull Map<SchemaClass, Integer> classUnresolved, @Nullable Integer firstPassPropertyCount) {
+        Map<String, SchemaExtractorPropertyNodeInfo> targetProperties = new HashMap<>();
+        for (Map.Entry<String, SchemaExtractorPropertyNodeInfo> entry : properties.entrySet()) {
+            SchemaExtractorPropertyNodeInfo property = entry.getValue();
+            if (hasConfirmedNoNonLiteralObjects(property)) {
+                property.setTargetClassesOK(QUALITY_OK);
+            } else {
+                if (isFalse(nonLiteralObjectsExistence(property))) {
+                    property.setTargetClassesOK(QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED);
+                }
+                targetProperties.put(entry.getKey(), property);
+            }
+        }
+        determineClassPropertyLinks(schema, targetProperties, classBlankInstances, request, LinkedClassType.TARGET,
+                knownPropertyNames, classCoverage, classUnresolved, firstPassPropertyCount);
+        for (SchemaExtractorPropertyNodeInfo property : targetProperties.values()) {
+            correctSampledTargetAbsence(property);
+        }
+        return targetProperties;
+    }
+
+    // found target classes are evidence of non-literal objects against the value sample
+    private void correctSampledTargetAbsence(@Nonnull SchemaExtractorPropertyNodeInfo property) {
+        if (isFalse(nonLiteralObjectsExistence(property)) && !property.getTargetClasses().isEmpty()) {
+            correctSampledObjectTripleRatio(property);
+        }
+    }
+
+    // Without the second class-to-property pass, the added properties get the class links found by the first pass (by the class based checks without VALUES).
+    // The property list of a class is not known to be complete any more if these checks did not cover the class completely: its quality 7 is removed
+    // (target side: only if an added property can have non-literal objects)
+    private void retainObservedClassLinks(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> additions,
+                                          @Nonnull Map<SchemaClass, Integer> classCoverage, @Nonnull SchemaExtractorRequestDto request,
+                                          @Nonnull LinkedClassType direction) {
+        boolean scopeGrew = direction == LinkedClassType.SOURCE;
+        for (SchemaExtractorPropertyNodeInfo property : additions.values()) {
+            if (!hasConfirmedNoNonLiteralObjects(property)) {
+                scopeGrew = true;
+            }
+        }
+        for (SchemaClass clazz : schema.getClasses()) {
+            if (isFalse(clazz.getPropertiesInSchema()) || !request.getMainClassificationProperties().contains(clazz.getClassificationProperty())) {
+                continue;
+            }
+            if (scopeGrew && classCoverage.getOrDefault(clazz, 0) != QUALITY_OK && getClassQuality(clazz, direction) == QUALITY_OK) {
+                if (direction == LinkedClassType.SOURCE) {
+                    clazz.setOutgoingPropertiesOK(null);
+                } else {
+                    clazz.setIncomingPropertiesOK(null);
+                }
+            }
+            for (Map.Entry<String, TripleCount> link : getClassPropertyLinks(clazz, direction).entrySet()) {
+                SchemaExtractorPropertyNodeInfo property = additions.get(link.getKey());
+                if (property != null && (direction == LinkedClassType.SOURCE || !hasConfirmedNoNonLiteralObjects(property))) {
+                    publishClassPropertyLink(clazz, property, link.getValue(), direction);
+                }
+            }
+        }
+        if (direction == LinkedClassType.TARGET) {
+            for (SchemaExtractorPropertyNodeInfo property : additions.values()) {
+                correctSampledTargetAbsence(property);
+            }
+        }
+    }
+
+    // An added property is initialized as the listed ones (triple counts, value counts, type, distinct subjects / objects, blank nodes);
+    // the results of the queries for all properties are used where they are available (a successful blank node query has a 0 for every listed property)
+    private void initializeDiscoveredProperty(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
+                                              @Nullable Map<String, Long> subjectsMap, @Nullable Map<String, Long> objectsMap,
+                                              @Nullable Map<String, Long> blankNodeSubjects, @Nullable Map<String, Long> blankNodeObjects,
+                                              @Nonnull SchemaExtractorRequestDto request) {
+        String propertyName = property.getPropertyName();
+        log.info(request.getCorrelationId() + " - initializeDiscoveredProperty [" + propertyName + "]");
+        if (property.getTripleCount() == null) {
+            readTripleCountForProperty(request, schema, propertyName, properties);
+        }
+        if (SchemaExtractorRequestDto.DistinctQueryMode.no.equals(request.getExactCountCalculations()) && isTrue(request.getCalculateDistinctTriples())
+                && property.getDistinctTriples() == null) {
+            readDistinctTripleCountForProperty(request, schema, property);
+        }
+        determinePropertyValueTripleCounts(schema, property, request, properties.size());
+        determinePropertyType(property, request);
+
+        if (SchemaExtractorRequestDto.DistinctSubjectsAndObjectsMode.yes.equals(request.getIncludeDistinctSubjectsAndObjects())
+                || SchemaExtractorRequestDto.DistinctSubjectsAndObjectsMode.propertyLevel.equals(request.getIncludeDistinctSubjectsAndObjects())) {
+            Long subjects = subjectsMap == null ? null : subjectsMap.get(propertyName);
+            Long objects = objectsMap == null ? null : objectsMap.get(propertyName);
+            if (subjects == null) {
+                determineDistinctPropertySubjects(schema, property, request);
+            } else {
+                property.setDistinctSubjectsCount(subjects);
+            }
+            if (objects == null) {
+                determineDistinctPropertyObjects(schema, property, request);
+            } else {
+                property.setDistinctObjectsCount(objects);
+            }
+        }
+
+        if (SchemaExtractorRequestDto.BlankNodeMode.full.equals(request.getComputeBlankNodeStatistics()) && isNotFalse(schema.getHasBlankNodeSubjects())) {
+            if (blankNodeSubjects == null || blankNodeSubjects.isEmpty()) {
+                determinePropertyBlankNodeSubjects(schema, property, request);
+            } else {
+                property.setBlankNodeSubjects(blankNodeSubjects.getOrDefault(propertyName, 0L));
+            }
+        }
+        // blankNodeObjects is given (also empty) if the blank node objects are calculated, as in enrichProperties
+        if (blankNodeObjects != null && isNotFalse(nonLiteralObjectsExistence(property))) {
+            if (blankNodeObjects.isEmpty()) {
+                determinePropertyBlankNodeObjects(schema, property, request);
+            } else {
+                property.setBlankNodeObjects(blankNodeObjects.getOrDefault(propertyName, 0L));
             }
         }
     }
@@ -1350,6 +1539,21 @@ public class SchemaExtractor {
     protected void determineClassPropertyLinks(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
                                                @Nonnull Map<SchemaClass, Boolean> classBlankInstances, @Nonnull SchemaExtractorRequestDto request,
                                                @Nonnull LinkedClassType direction) {
+        determineClassPropertyLinks(schema, properties, classBlankInstances, request, direction, null, new HashMap<>(), new HashMap<>(), null);
+    }
+
+    /*
+     * The property list expansion adds:
+     *   knownPropertyNames - first pass: the class based checks without a VALUES list also keep the links of the valid properties not in this set
+     *                        (the property list); classCoverage gets the class quality after these checks, classUnresolved the unresolved pairs of the class;
+     *   firstPassPropertyCount - second pass, for the added properties: after the property based check, the class based checks of the first pass are reused
+     *                        (classCoverage, not repeated), then the pairs are checked and the quality marks include the unresolved pairs of the first pass.
+     */
+    private void determineClassPropertyLinks(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
+                                             @Nonnull Map<SchemaClass, Boolean> classBlankInstances, @Nonnull SchemaExtractorRequestDto request,
+                                             @Nonnull LinkedClassType direction, @Nullable Set<String> knownPropertyNames,
+                                             @Nonnull Map<SchemaClass, Integer> classCoverage, @Nonnull Map<SchemaClass, Integer> classUnresolved,
+                                             @Nullable Integer firstPassPropertyCount) {
         // the checked classes, by classification property and class name
         List<SchemaClass> classes = new ArrayList<>();
         Map<String, Map<String, SchemaClass>> classesByClassification = new HashMap<>();
@@ -1368,6 +1572,20 @@ public class SchemaExtractor {
 
         // 1) property based check
         directClassCheckForProperties(schema, properties, classesByClassification, classBlankInstances, reportedProperties, emptyClassQueries, request, direction);
+        Map<SchemaClass, Integer> classFailures = new HashMap<>();
+        Map<String, Integer> propertyFailures = new HashMap<>();
+        Map<SchemaClass, Integer> classSkippedPairChecks = new HashMap<>();
+        Map<String, Integer> propertySkippedPairChecks = new HashMap<>();
+        if (firstPassPropertyCount != null) {
+            // second pass: 2), 3) are reused from the first pass, then 4), 5)
+            reuseClassSideCoverage(properties, classes, classCoverage, direction);
+            checkIndividualClassPropertyPairs(schema, properties, classes, classFailures, propertyFailures, classSkippedPairChecks, propertySkippedPairChecks,
+                    classCoverage, request, direction);
+            setClassPropertyQualityMarks(properties, classes, classFailures, propertyFailures, classSkippedPairChecks, propertySkippedPairChecks,
+                    classCoverage, classUnresolved, firstPassPropertyCount, direction);
+            publishClassPropertyLinks(schema, properties, classes, emptyClassQueries, request, direction);
+            return;
+        }
         Set<String> handledProperties = findHandledProperties(properties, classes, request, direction);
         if (handledProperties.size() == properties.size()) {
             classes.forEach(clazz -> setClassQuality(clazz, direction, QUALITY_OK));
@@ -1384,7 +1602,10 @@ public class SchemaExtractor {
         }
         String propertyValuesClause = (residualPropertiesOnly || !request.getIncludedProperties().isEmpty())
                 ? buildValuesClause(checkedProperties, SPARQL_QUERY_BINDING_NAME_PROPERTY) : StringUtils.EMPTY;
-        checkPropertiesByClass(schema, classes, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, request, direction);
+        // the class based checks without VALUES cover all properties: in the property list expansion, they also find the properties not in the list
+        Set<String> discoveryKnownNames = propertyValuesClause.isEmpty() ? knownPropertyNames : null;
+        checkPropertiesByClass(schema, classes, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, discoveryKnownNames, request, direction);
+        recordClassSideCoverage(classes, discoveryKnownNames, classCoverage, direction);
         if (classes.stream().allMatch(clazz -> getClassQuality(clazz, direction) == QUALITY_OK)) {
             properties.values().forEach(property -> setPropertyQuality(property, direction, QUALITY_OK));
             publishClassPropertyLinks(schema, properties, classes, emptyClassQueries, request, direction);
@@ -1395,20 +1616,56 @@ public class SchemaExtractor {
         Map<String, Integer> countsMarks = determineCountsMarks(classes, request, direction);
         if (properties.values().stream().anyMatch(property -> getPropertyQuality(property, direction) < QUALITY_OK
                 || countsMarks.getOrDefault(property.getPropertyName(), COUNTS_OK) < COUNTS_PARTIAL)) {
-            checkPropertiesByClassWithLimits(schema, classes, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, request, direction);
+            checkPropertiesByClassWithLimits(schema, classes, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, discoveryKnownNames,
+                    request, direction);
+            recordClassSideCoverage(classes, discoveryKnownNames, classCoverage, direction);
         }
 
         // 4) individual class-property pairs
-        Map<SchemaClass, Integer> classFailures = new HashMap<>();
-        Map<String, Integer> propertyFailures = new HashMap<>();
-        Map<SchemaClass, Integer> classSkippedPairChecks = new HashMap<>();
-        Map<String, Integer> propertySkippedPairChecks = new HashMap<>();
         checkIndividualClassPropertyPairs(schema, properties, classes, classFailures, propertyFailures, classSkippedPairChecks, propertySkippedPairChecks,
-                request, direction);
+                null, request, direction);
+        // the unresolved pairs of the classes, for the second pass
+        for (SchemaClass clazz : classes) {
+            classUnresolved.put(clazz, classFailures.getOrDefault(clazz, 0) + classSkippedPairChecks.getOrDefault(clazz, 0));
+        }
 
         // 5) quality marks
-        setClassPropertyQualityMarks(properties, classes, classFailures, propertyFailures, classSkippedPairChecks, propertySkippedPairChecks, direction);
+        setClassPropertyQualityMarks(properties, classes, classFailures, propertyFailures, classSkippedPairChecks, propertySkippedPairChecks,
+                null, null, null, direction);
         publishClassPropertyLinks(schema, properties, classes, emptyClassQueries, request, direction);
+    }
+
+    // The class quality after the class based checks without VALUES (7 - a full or complete instance based check, 5 - partly instance based,
+    // 4 - LIMIT or instance sample based) is the coverage of the class for any property; only in the property list expansion
+    private void recordClassSideCoverage(@Nonnull List<SchemaClass> classes, @Nullable Set<String> discoveryKnownNames,
+                                         @Nonnull Map<SchemaClass, Integer> classCoverage, @Nonnull LinkedClassType direction) {
+        if (discoveryKnownNames == null) {
+            return;
+        }
+        for (SchemaClass clazz : classes) {
+            int quality = getClassQuality(clazz, direction);
+            if (quality > 0) {
+                classCoverage.merge(clazz, quality, Math::max);
+            }
+        }
+    }
+
+    // Second pass: the class based checks of the first pass (without VALUES) also cover the added properties. If all classes were covered completely (7)
+    // the class sets of the added properties are complete; if all were covered at least by LIMIT or sample based checks, they are at least 4
+    private void reuseClassSideCoverage(@Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties, @Nonnull List<SchemaClass> classes,
+                                        @Nonnull Map<SchemaClass, Integer> classCoverage, @Nonnull LinkedClassType direction) {
+        boolean complete = true;
+        boolean sampled = true;
+        for (SchemaClass clazz : classes) {
+            int coverage = classCoverage.getOrDefault(clazz, 0);
+            complete = complete && coverage == QUALITY_OK;
+            sampled = sampled && coverage >= QUALITY_LIMIT_BASED;
+        }
+        if (complete || sampled) {
+            for (SchemaExtractorPropertyNodeInfo property : properties.values()) {
+                setPropertyQuality(property, direction, Math.max(getPropertyQuality(property, direction), complete ? QUALITY_OK : QUALITY_LIMIT_BASED));
+            }
+        }
     }
 
     protected void directClassCheckForProperties(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
@@ -1461,7 +1718,7 @@ public class SchemaExtractor {
             SparqlQueryBuilder queryBuilder = buildPropertyClassesQuery(query, property, classificationProperty, classesByName, request);
             Map<String, Long> counts = new HashMap<>();
             Set<String> covered = executeInstanceBatches(schema, queryBuilder, instances, SPARQL_QUERY_BINDING_NAME_CLASS, classesByName.keySet(), counts,
-                    property.getPropertyName(), reportedProperties, null, request);
+                    property.getPropertyName(), reportedProperties, null, null, request);
             coveredInstances.retainAll(covered);
             counts.forEach((className, count) -> classCounts.put(classesByName.get(className), count));
         }
@@ -1521,21 +1778,23 @@ public class SchemaExtractor {
 
     protected void checkPropertiesByClass(@Nonnull Schema schema, @Nonnull List<SchemaClass> classes, @Nonnull Set<String> checkedProperties,
                                           @Nonnull String propertyValuesClause, @Nonnull Map<SchemaClass, Boolean> classBlankInstances,
-                                          @Nonnull Set<String> reportedClasses, @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
+                                          @Nonnull Set<String> reportedClasses, @Nullable Set<String> knownPropertyNames,
+                                          @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
         logClassPropertyProcedure(request, direction == LinkedClassType.SOURCE ? "checkOutgoingPropertiesByClass" : "checkIncomingPropertiesByClass", null);
         for (SchemaClass clazz : classes) {
-            checkPropertiesForClass(schema, clazz, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, request, direction);
+            checkPropertiesForClass(schema, clazz, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, knownPropertyNames, request, direction);
         }
     }
 
     protected void checkPropertiesForClass(@Nonnull Schema schema, @Nonnull SchemaClass clazz, @Nonnull Set<String> checkedProperties,
                                            @Nonnull String propertyValuesClause, @Nonnull Map<SchemaClass, Boolean> classBlankInstances,
-                                           @Nonnull Set<String> reportedClasses, @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
+                                           @Nonnull Set<String> reportedClasses, @Nullable Set<String> knownPropertyNames,
+                                           @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
         logClassPropertyProcedure(request, direction == LinkedClassType.SOURCE ? "checkOutgoingPropertiesForClass" : "checkIncomingPropertiesForClass", clazz.getFullName());
 
         // a) the full check with triple counts
         SparqlQueryBuilder queryBuilder = buildClassPropertiesQuery(selectClassPropertiesQuery(request, direction, false), clazz, propertyValuesClause, request);
-        Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, true);
+        Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, knownPropertyNames, request, true);
         if (counts != null) {
             counts.forEach((propertyName, count) -> addClassPropertyLink(clazz, propertyName, count, null, true, false, direction));
             setClassQuality(clazz, direction, QUALITY_OK);
@@ -1560,7 +1819,7 @@ public class SchemaExtractor {
         Set<String> coveredInstances = executeInstanceBatches(schema, buildClassPropertiesQuery(selectInstancePropertiesQuery(request, direction), clazz, propertyValuesClause, request),
                 instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, instanceCounts, clazz.getFullName(), reportedClasses,
                 "Retrieval of instance " + (direction == LinkedClassType.SOURCE ? "(outgoing)" : "incoming") + " properties not successful. "
-                        + "Instance-based options for determining the properties of an instance collection may be limited.", request);
+                        + "Instance-based options for determining the properties of an instance collection may be limited.", knownPropertyNames, request);
         boolean complete = coveredInstances.size() == instances.size();
         // the counts found from a part of the instances do not replace the counts found before;
         // their base is the number of successfully checked instances (also with empty answers)
@@ -1575,18 +1834,20 @@ public class SchemaExtractor {
 
     protected void checkPropertiesByClassWithLimits(@Nonnull Schema schema, @Nonnull List<SchemaClass> classes, @Nonnull Set<String> checkedProperties,
                                                     @Nonnull String propertyValuesClause, @Nonnull Map<SchemaClass, Boolean> classBlankInstances,
-                                                    @Nonnull Set<String> reportedClasses, @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
+                                                    @Nonnull Set<String> reportedClasses, @Nullable Set<String> knownPropertyNames,
+                                                    @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
         logClassPropertyProcedure(request, direction == LinkedClassType.SOURCE ? "checkOutgoingPropertiesByClassWithLimits" : "checkIncomingPropertiesByClassWithLimits", null);
         for (SchemaClass clazz : classes) {
             if (getClassQuality(clazz, direction) != QUALITY_OK) {
-                checkPropertiesForClassWithLimits(schema, clazz, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, request, direction);
+                checkPropertiesForClassWithLimits(schema, clazz, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, knownPropertyNames, request, direction);
             }
         }
     }
 
     protected void checkPropertiesForClassWithLimits(@Nonnull Schema schema, @Nonnull SchemaClass clazz, @Nonnull Set<String> checkedProperties,
                                                      @Nonnull String propertyValuesClause, @Nonnull Map<SchemaClass, Boolean> classBlankInstances,
-                                                     @Nonnull Set<String> reportedClasses, @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
+                                                     @Nonnull Set<String> reportedClasses, @Nullable Set<String> knownPropertyNames,
+                                                     @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
         logClassPropertyProcedure(request, direction == LinkedClassType.SOURCE ? "checkOutgoingPropertiesForClassWithLimits" : "checkIncomingPropertiesForClassWithLimits",
                 clazz.getFullName());
         Long classSize = getClassInstanceCount(clazz);
@@ -1601,7 +1862,7 @@ public class SchemaExtractor {
             }
             SparqlQueryBuilder queryBuilder = buildClassPropertiesQuery(selectClassPropertiesQuery(request, direction, true), clazz, propertyValuesClause, request)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
-            Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, true);
+            Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, knownPropertyNames, request, true);
             if (counts == null) {
                 // only a failure of the first LIMIT query is reported
                 if (successfulLimit == null) {
@@ -1627,7 +1888,7 @@ public class SchemaExtractor {
         }
         Map<String, Long> instanceCounts = new HashMap<>();
         Set<String> coveredInstances = executeInstanceBatches(schema, buildClassPropertiesQuery(selectInstancePropertiesQuery(request, direction), clazz, propertyValuesClause, request),
-                instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, instanceCounts, clazz.getFullName(), reportedClasses, null, request);
+                instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, instanceCounts, clazz.getFullName(), reportedClasses, null, knownPropertyNames, request);
         // the counts are used if the sample is large enough (at least 500 instances or at least 50% of the class) and at least 50% of it is covered
         boolean enoughInstances = instances.size() >= 500 || (classSize != null && instances.size() * 2L >= classSize);
         boolean countsUsable = enoughInstances && coveredInstances.size() * 2L >= instances.size();
@@ -1646,8 +1907,8 @@ public class SchemaExtractor {
     protected void checkIndividualClassPropertyPairs(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
                                                      @Nonnull List<SchemaClass> classes, @Nonnull Map<SchemaClass, Integer> classFailures,
                                                      @Nonnull Map<String, Integer> propertyFailures, @Nonnull Map<SchemaClass, Integer> classSkippedPairChecks,
-                                                     @Nonnull Map<String, Integer> propertySkippedPairChecks, @Nonnull SchemaExtractorRequestDto request,
-                                                     @Nonnull LinkedClassType direction) {
+                                                     @Nonnull Map<String, Integer> propertySkippedPairChecks, @Nullable Map<SchemaClass, Integer> classCoverage,
+                                                     @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
         logClassPropertyProcedure(request, direction == LinkedClassType.SOURCE ? "checkIndividualClassToPropertyPairs" : "checkIndividualPropertyToClassPairs", null);
         Set<String> handledProperties = findHandledProperties(properties, classes, request, direction);
         boolean recountPartialCounts = request.getFineTuneTripleCounts() != SchemaExtractorRequestDto.FineTuneTripleCountsMode.None;
@@ -1656,9 +1917,12 @@ public class SchemaExtractor {
                 && isNotTrue(request.getCrossCheckTargetClassesOnNonLiteralPropertyObjectCheckFailure());
         SchemaExtractorQueries checkQuery = direction == LinkedClassType.SOURCE ? CHECK_CLASS_AS_PROPERTY_SOURCE : CHECK_CLASS_AS_PROPERTY_TARGET;
         for (SchemaClass clazz : classes) {
-            if (getClassQuality(clazz, direction) == QUALITY_OK) {
+            // second pass (classCoverage given): every class is checked for the added properties, a class covered completely by the first pass
+            // (7 - its class based check found every link) only for the counts of the found links
+            if (classCoverage == null && getClassQuality(clazz, direction) == QUALITY_OK) {
                 continue;
             }
+            boolean classCovered = classCoverage != null && classCoverage.getOrDefault(clazz, 0) == QUALITY_OK;
             Map<String, TripleCount> links = getClassPropertyLinks(clazz, direction);
             for (SchemaExtractorPropertyNodeInfo property : properties.values()) {
                 if (handledProperties.contains(property.getPropertyName())) {
@@ -1666,8 +1930,8 @@ public class SchemaExtractor {
                 }
                 TripleCount link = links.get(property.getPropertyName());
                 if (link == null) {
-                    // a complete class set of the property: this class is not linked to the property
-                    if (getPropertyQuality(property, direction) == QUALITY_OK) {
+                    // a complete class set of the property (or a completely covered class): this class is not linked to the property
+                    if (getPropertyQuality(property, direction) == QUALITY_OK || classCovered) {
                         continue;
                     }
                     // a skipped check is not an answer: the pair stays unresolved (not a failure, but no 7 for the class or the property)
@@ -1723,17 +1987,35 @@ public class SchemaExtractor {
     protected void setClassPropertyQualityMarks(@Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties, @Nonnull List<SchemaClass> classes,
                                                 @Nonnull Map<SchemaClass, Integer> classFailures, @Nonnull Map<String, Integer> propertyFailures,
                                                 @Nonnull Map<SchemaClass, Integer> classSkippedPairChecks, @Nonnull Map<String, Integer> propertySkippedPairChecks,
-                                                @Nonnull LinkedClassType direction) {
+                                                @Nullable Map<SchemaClass, Integer> classCoverage, @Nullable Map<SchemaClass, Integer> firstPassUnresolved,
+                                                @Nullable Integer firstPassPropertyCount, @Nonnull LinkedClassType direction) {
+        boolean secondPass = classCoverage != null && firstPassUnresolved != null && firstPassPropertyCount != null;
         for (SchemaClass clazz : classes) {
             // skipped pair checks are unresolved like the failed ones
             int unresolved = classFailures.getOrDefault(clazz, 0) + classSkippedPairChecks.getOrDefault(clazz, 0);
-            if (unresolved == 0) {
+            if (secondPass) {
+                // second pass: the class mark is for the listed and the added properties together; the class is complete if it was complete
+                // after the first pass and no pair is unresolved; a LIMIT or sample based coverage by the first pass is kept
+                unresolved += firstPassUnresolved.getOrDefault(clazz, 0);
+                boolean complete = getClassQuality(clazz, direction) == QUALITY_OK && unresolved == 0;
+                int quality = complete ? QUALITY_OK : classPropertyFailureQuality(unresolved, firstPassPropertyCount + properties.size());
+                int coverage = classCoverage.getOrDefault(clazz, 0);
+                if (!complete && coverage >= QUALITY_LIMIT_BASED && coverage < QUALITY_OK) {
+                    quality = Math.max(quality, coverage);
+                }
+                setClassQuality(clazz, direction, quality);
+            } else if (unresolved == 0) {
                 setClassQuality(clazz, direction, QUALITY_OK);
             } else if (getClassQuality(clazz, direction) < QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED) {
                 setClassQuality(clazz, direction, classPropertyFailureQuality(unresolved, properties.size()));
             }
         }
-        boolean allClassesLimitBased = classes.stream().allMatch(clazz -> getClassQuality(clazz, direction) >= QUALITY_LIMIT_BASED);
+        boolean allClassesLimitBased = true;
+        for (SchemaClass clazz : classes) {
+            // second pass: the added properties are covered by the class based checks of the first pass
+            int quality = secondPass ? classCoverage.getOrDefault(clazz, 0) : getClassQuality(clazz, direction);
+            allClassesLimitBased = allClassesLimitBased && quality >= QUALITY_LIMIT_BASED;
+        }
         for (SchemaExtractorPropertyNodeInfo property : properties.values()) {
             // a property with skipped pair checks keeps the quality it already has (at least 3, see setPropertyQuality)
             if (propertySkippedPairChecks.getOrDefault(property.getPropertyName(), 0) > 0) {
@@ -1765,9 +2047,7 @@ public class SchemaExtractor {
             getClassPropertyLinks(clazz, direction).forEach((propertyName, link) -> {
                 SchemaExtractorPropertyNodeInfo property = properties.get(propertyName);
                 if (property != null) {
-                    SchemaExtractorClassNodeInfo linkedClass = new SchemaExtractorClassNodeInfo(clazz.getFullName(), link.getTripleCount(), clazz.getClassificationProperty(), clazz.getIsLiteral());
-                    linkedClass.setTripleCountBase(link.getTripleCountBase());
-                    getPropertyLinkedClasses(property, direction).add(linkedClass);
+                    publishClassPropertyLink(clazz, property, link, direction);
                 }
             });
         }
@@ -1787,6 +2067,14 @@ public class SchemaExtractor {
                 }
             }
         }
+    }
+
+    // Adds the class to the property source (target) class list with the count of the class-property link
+    private void publishClassPropertyLink(@Nonnull SchemaClass clazz, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull TripleCount link,
+                                          @Nonnull LinkedClassType direction) {
+        SchemaExtractorClassNodeInfo linkedClass = new SchemaExtractorClassNodeInfo(clazz.getFullName(), link.getTripleCount(), clazz.getClassificationProperty(), clazz.getIsLiteral());
+        linkedClass.setTripleCountBase(link.getTripleCountBase());
+        getPropertyLinkedClasses(property, direction).add(linkedClass);
     }
 
     // The properties with a complete source (target) class set and all counts known
@@ -1827,13 +2115,13 @@ public class SchemaExtractor {
     private Set<String> executeInstanceBatches(@Nonnull Schema schema, @Nonnull SparqlQueryBuilder queryBuilder, @Nonnull List<String> instances,
                                                @Nonnull String keyBinding, @Nonnull Set<String> acceptedKeys, @Nonnull Map<String, Long> counts,
                                                @Nonnull String entity, @Nonnull Set<String> reportedEntities, @Nullable String failureText,
-                                               @Nonnull SchemaExtractorRequestDto request) {
+                                               @Nullable Set<String> knownPropertyNames, @Nonnull SchemaExtractorRequestDto request) {
         Set<String> coveredInstances = new HashSet<>();
         if (instances.isEmpty()) {
             return coveredInstances;
         }
         SparqlQueryBuilder batchQueryBuilder = withInstanceBindings(request, queryBuilder, instances);
-        Map<String, Long> batchCounts = readGroupedCounts(sparqlEndpointProcessor.read(request, batchQueryBuilder), keyBinding, acceptedKeys, true);
+        Map<String, Long> batchCounts = readGroupedCounts(sparqlEndpointProcessor.read(request, batchQueryBuilder), keyBinding, acceptedKeys, knownPropertyNames, request, true);
         if (batchCounts != null) {
             batchCounts.forEach((key, count) -> counts.merge(key, count, Long::sum));
             coveredInstances.addAll(instances);
@@ -1848,7 +2136,7 @@ public class SchemaExtractor {
         }
         int partSize = instances.size() > 100 ? 100 : (instances.size() > 10 ? 10 : 1);
         for (List<String> part : Lists.partition(instances, partSize)) {
-            coveredInstances.addAll(executeInstanceBatches(schema, queryBuilder, part, keyBinding, acceptedKeys, counts, entity, reportedEntities, failureText, request));
+            coveredInstances.addAll(executeInstanceBatches(schema, queryBuilder, part, keyBinding, acceptedKeys, counts, entity, reportedEntities, failureText, knownPropertyNames, request));
         }
         return coveredInstances;
     }
@@ -1886,6 +2174,13 @@ public class SchemaExtractor {
     // Some endpoints answer an empty grouped result with one row with an unbound key and the count 0 - this is an empty result.
     @Nullable
     private Map<String, Long> readGroupedCounts(@Nonnull QueryResponse queryResponse, @Nonnull String keyBinding, @Nonnull Set<String> acceptedKeys, boolean withCounts) {
+        return readGroupedCounts(queryResponse, keyBinding, acceptedKeys, null, null, withCounts);
+    }
+
+    // In the property list expansion (knownPropertyNames given) a property not in the list is accepted too (see isNewPropertyName)
+    @Nullable
+    private Map<String, Long> readGroupedCounts(@Nonnull QueryResponse queryResponse, @Nonnull String keyBinding, @Nonnull Set<String> acceptedKeys,
+                                                @Nullable Set<String> knownPropertyNames, @Nullable SchemaExtractorRequestDto request, boolean withCounts) {
         if (queryResponse.hasErrors()) {
             return null;
         }
@@ -1908,7 +2203,7 @@ public class SchemaExtractor {
             if (withCounts && count == null) {
                 return null;
             }
-            if (acceptedKeys.contains(key)) {
+            if (acceptedKeys.contains(key) || isNewPropertyName(key, knownPropertyNames, request)) {
                 if (!withCounts) {
                     counts.put(key, null);
                 } else if (count > 0) {
@@ -1917,6 +2212,12 @@ public class SchemaExtractor {
             }
         }
         return counts;
+    }
+
+    // A property found outside the property list: a valid URI, not in an excluded namespace and not a known property (false without knownPropertyNames)
+    private boolean isNewPropertyName(@Nonnull String propertyName, @Nullable Set<String> knownPropertyNames, @Nullable SchemaExtractorRequestDto request) {
+        return knownPropertyNames != null && request != null && !knownPropertyNames.contains(propertyName)
+                && SchemaUtil.isValidURI(propertyName) && isNotExcludedResource(propertyName, request.getExcludedNamespaces());
     }
 
     @Nullable
@@ -3096,34 +3397,82 @@ public class SchemaExtractor {
         }
     }
 
+    // Property list expansion: the related properties of every property are discovered for the three relation types; a related property not in the list
+    // is added to the list, initialized and then discovered too (until no new property is found). The pairs are resolved later, for the whole list
+    // (completePropertyPropertyRelations). The added properties are also put into additions
+    private void discoverPropertyPropertyRelations(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
+                                                   @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> additions,
+                                                   @Nullable Map<String, Long> subjectsMap, @Nullable Map<String, Long> objectsMap,
+                                                   @Nullable Map<String, Long> blankNodeSubjects, @Nullable Map<String, Long> blankNodeObjects,
+                                                   @Nonnull SchemaExtractorRequestDto request) {
+        Deque<SchemaExtractorPropertyNodeInfo> pendingProperties = new ArrayDeque<>(properties.values());
+        while (!pendingProperties.isEmpty()) {
+            SchemaExtractorPropertyNodeInfo property = pendingProperties.removeFirst();
+            for (SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType : List.of(SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing,
+                    SchemaExtractorPropertyRelatedPropertyInfo.LinkType.incoming, SchemaExtractorPropertyRelatedPropertyInfo.LinkType.follower)) {
+                discoverPropertyRelation(schema, properties, request, property, linkType, true);
+                for (SchemaExtractorPropertyRelatedPropertyInfo link : getPropertyRelationLinks(property, linkType)) {
+                    String propertyName = link.getPropertyName();
+                    if (properties.containsKey(propertyName)) {
+                        continue;
+                    }
+                    addProperty(propertyName, null, properties, request);
+                    SchemaExtractorPropertyNodeInfo addedProperty = properties.get(propertyName);
+                    additions.put(propertyName, addedProperty);
+                    initializeDiscoveredProperty(schema, addedProperty, properties, subjectsMap, objectsMap, blankNodeSubjects, blankNodeObjects, request);
+                    pendingProperties.addLast(addedProperty);
+                }
+            }
+        }
+    }
+
+    // Property list expansion: the pairs of the three relation types are resolved after the discovery and the second class-to-property pass
+    private void completePropertyPropertyRelations(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
+                                                   @Nonnull SchemaExtractorRequestDto request) {
+        for (SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType : List.of(SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing,
+                SchemaExtractorPropertyRelatedPropertyInfo.LinkType.incoming, SchemaExtractorPropertyRelatedPropertyInfo.LinkType.follower)) {
+            checkPropertyRelationPairs(schema, properties, request, linkType);
+        }
+    }
+
     protected void determineFollowers(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request,
                                       @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties) {
-        log.info(request.getCorrelationId() + " - determinePropertyFollowers [" + property.getPropertyName() + "]");
-        SchemaExtractorQueries mainQuery = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_FOLLOWERS, FIND_PROPERTY_FOLLOWERS_DISTINCT);
-        SchemaExtractorQueries mainQueryLimits = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_FOLLOWERS_WITH_LIMITS, FIND_PROPERTY_FOLLOWERS_WITH_LIMITS_DISTINCT);
-        Integer hasFollowersOK = executePropertyRelationsQueries(request, schema, properties, property, property.getFollowers(), SchemaExtractorPropertyRelatedPropertyInfo.LinkType.follower,
-                mainQuery, mainQueryLimits);
-        property.setHasFollowersOK(hasFollowersOK);
+        discoverPropertyRelation(schema, properties, request, property, SchemaExtractorPropertyRelatedPropertyInfo.LinkType.follower, false);
     }
 
     protected void determineOutgoingProperties(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request,
                                                @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties) {
-        log.info(request.getCorrelationId() + " - determinePropertyOutgoingProperties [" + property.getPropertyName() + "]");
-        SchemaExtractorQueries mainQuery = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_OUTGOING_PROPERTIES, FIND_PROPERTY_OUTGOING_PROPERTIES_DISTINCT);
-        SchemaExtractorQueries mainQueryLimits = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_OUTGOING_PROPERTIES_WITH_LIMITS, FIND_PROPERTY_OUTGOING_PROPERTIES_WITH_LIMITS_DISTINCT);
-        Integer hasOutgoingPropertiesOK = executePropertyRelationsQueries(request, schema, properties, property, property.getOutgoingProperties(), SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing,
-                mainQuery, mainQueryLimits);
-        property.setHasOutgoingPropertiesOK(hasOutgoingPropertiesOK);
+        discoverPropertyRelation(schema, properties, request, property, SchemaExtractorPropertyRelatedPropertyInfo.LinkType.outgoing, false);
     }
 
     protected void determineIncomingProperties(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request,
                                                @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties) {
-        log.info(request.getCorrelationId() + " - determinePropertyIncomingProperties [" + property.getPropertyName() + "]");
-        SchemaExtractorQueries mainQuery = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_INCOMING_PROPERTIES, FIND_PROPERTY_INCOMING_PROPERTIES_DISTINCT);
-        SchemaExtractorQueries mainQueryLimits = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_INCOMING_PROPERTIES_WITH_LIMITS, FIND_PROPERTY_INCOMING_PROPERTIES_WITH_LIMITS_DISTINCT);
-        Integer hasIncomingPropertiesOK = executePropertyRelationsQueries(request, schema, properties, property, property.getIncomingProperties(), SchemaExtractorPropertyRelatedPropertyInfo.LinkType.incoming,
-                mainQuery, mainQueryLimits);
-        property.setHasIncomingPropertiesOK(hasIncomingPropertiesOK);
+        discoverPropertyRelation(schema, properties, request, property, SchemaExtractorPropertyRelatedPropertyInfo.LinkType.incoming, false);
+    }
+
+    // The discovery of one relation type for the reference property; with discoverNewProperties, the related properties not in the list are kept too
+    private void discoverPropertyRelation(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties, @Nonnull SchemaExtractorRequestDto request,
+                                          @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType,
+                                          boolean discoverNewProperties) {
+        String procedure = switch (linkType) {
+            case outgoing -> "OutgoingProperties";
+            case incoming -> "IncomingProperties";
+            case follower -> "Followers";
+        };
+        log.info(request.getCorrelationId() + " - determineProperty" + procedure + " [" + property.getPropertyName() + "]");
+        SchemaExtractorQueries mainQuery = switch (linkType) {
+            case outgoing -> selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_OUTGOING_PROPERTIES, FIND_PROPERTY_OUTGOING_PROPERTIES_DISTINCT);
+            case incoming -> selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_INCOMING_PROPERTIES, FIND_PROPERTY_INCOMING_PROPERTIES_DISTINCT);
+            case follower -> selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_FOLLOWERS, FIND_PROPERTY_FOLLOWERS_DISTINCT);
+        };
+        SchemaExtractorQueries mainQueryLimits = switch (linkType) {
+            case outgoing -> selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_OUTGOING_PROPERTIES_WITH_LIMITS, FIND_PROPERTY_OUTGOING_PROPERTIES_WITH_LIMITS_DISTINCT);
+            case incoming -> selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_INCOMING_PROPERTIES_WITH_LIMITS, FIND_PROPERTY_INCOMING_PROPERTIES_WITH_LIMITS_DISTINCT);
+            case follower -> selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_FOLLOWERS_WITH_LIMITS, FIND_PROPERTY_FOLLOWERS_WITH_LIMITS_DISTINCT);
+        };
+        Integer quality = executePropertyRelationsQueries(request, schema, properties, property, getPropertyRelationLinks(property, linkType), linkType,
+                mainQuery, mainQueryLimits, discoverNewProperties);
+        setPropertyRelationQuality(property, linkType, quality);
     }
 
     /**
@@ -3137,6 +3486,16 @@ public class SchemaExtractor {
                                                       @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull List<SchemaExtractorPropertyRelatedPropertyInfo> relatedProperties,
                                                       @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType,
                                                       @Nonnull SchemaExtractorQueries queryWithoutLimit, @Nonnull SchemaExtractorQueries queryWithLimit) {
+        return executePropertyRelationsQueries(request, schema, properties, property, relatedProperties, linkType, queryWithoutLimit, queryWithLimit, false);
+    }
+
+    // With discoverNewProperties, the related properties not in the list are kept too (see isNewPropertyName)
+    private Integer executePropertyRelationsQueries(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
+                                                    @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull List<SchemaExtractorPropertyRelatedPropertyInfo> relatedProperties,
+                                                    @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType,
+                                                    @Nonnull SchemaExtractorQueries queryWithoutLimit, @Nonnull SchemaExtractorQueries queryWithLimit,
+                                                    boolean discoverNewProperties) {
+        Set<String> knownPropertyNames = discoverNewProperties ? properties.keySet() : null;
         Long populationSize = getPropertyRelationPopulationSize(property, linkType);
         if (Long.valueOf(0L).equals(populationSize)) {
             return QUALITY_OK;
@@ -3149,7 +3508,8 @@ public class SchemaExtractor {
         // a) full query: a successful (also empty) response is the complete relation set
         SparqlQueryBuilder queryBuilder = buildPropertyRelationQuery(queryWithoutLimit, property, linkType, request);
         updateValueClause(request, properties, queryBuilder);
-        Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY_OTHER, otherProperties, true);
+        Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY_OTHER, otherProperties,
+                knownPropertyNames, request, true);
         if (counts != null) {
             counts.forEach((propertyName, count) -> addPropertyRelationLink(links, propertyName, count, null, true, linkType));
             relatedProperties.clear();
@@ -3173,7 +3533,7 @@ public class SchemaExtractor {
                 addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, property.getPropertyName(), null, queryBuilder);
             } else {
                 Map<String, Long> instanceCounts = new LinkedHashMap<>();
-                Set<String> coveredInstances = executePropertyRelationInstanceBatches(schema, properties, otherProperties, property, instances, instanceCounts,
+                Set<String> coveredInstances = executePropertyRelationInstanceBatches(schema, properties, otherProperties, knownPropertyNames, property, instances, instanceCounts,
                         reportedProperties, request, linkType);
                 boolean complete = coveredInstances.size() == instances.size();
                 // at least 30% covered: the counts are kept, with the covered instance count as the count base (if not complete)
@@ -3186,14 +3546,15 @@ public class SchemaExtractor {
 
         if (quality != QUALITY_OK) {
             // c) LIMIT queries; d) if no LIMIT query succeeded, an instance sample
-            SchemaExtractorMessage firstLimitFailure = checkPropertyRelationsWithLimits(schema, properties, otherProperties, property, links, populationSize, queryWithLimit, request, linkType);
+            SchemaExtractorMessage firstLimitFailure = checkPropertyRelationsWithLimits(schema, properties, otherProperties, knownPropertyNames, property, links, populationSize, queryWithLimit,
+                    request, linkType);
             if (getPropertyRelationLimit(property, linkType) != null) {
                 quality = Math.max(quality, QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED);
             } else {
                 List<String> instances = readPropertyRelationInstanceSample(schema, property, populationSize, noBlankNodes, request, linkType);
                 if (instances != null && !instances.isEmpty()) {
                     Map<String, Long> instanceCounts = new LinkedHashMap<>();
-                    Set<String> coveredInstances = executePropertyRelationInstanceBatches(schema, properties, otherProperties, property, instances, instanceCounts,
+                    Set<String> coveredInstances = executePropertyRelationInstanceBatches(schema, properties, otherProperties, knownPropertyNames, property, instances, instanceCounts,
                             reportedProperties, request, linkType);
                     // the counts are used if the sample is large enough (at least 500 instances or at least 50% of the population) and at least 50% of it is covered
                     boolean enoughInstances = instances.size() >= 500 || (populationSize != null && instances.size() * 2L >= populationSize);
@@ -3229,7 +3590,8 @@ public class SchemaExtractor {
     // Only a failure of the first LIMIT query is reported, its message is returned.
     @Nullable
     private SchemaExtractorMessage checkPropertyRelationsWithLimits(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
-                                                                    @Nonnull Set<String> otherProperties, @Nonnull SchemaExtractorPropertyNodeInfo property,
+                                                                    @Nonnull Set<String> otherProperties, @Nullable Set<String> knownPropertyNames,
+                                                                    @Nonnull SchemaExtractorPropertyNodeInfo property,
                                                                     @Nonnull Map<String, SchemaExtractorPropertyRelatedPropertyInfo> links,
                                                                     @Nullable Long populationSize, @Nonnull SchemaExtractorQueries queryWithLimit,
                                                                     @Nonnull SchemaExtractorRequestDto request,
@@ -3244,7 +3606,8 @@ public class SchemaExtractor {
             SparqlQueryBuilder queryBuilder = buildPropertyRelationQuery(queryWithLimit, property, linkType, request)
                     .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
             updateValueClause(request, properties, queryBuilder);
-            Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY_OTHER, otherProperties, true);
+            Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY_OTHER, otherProperties,
+                knownPropertyNames, request, true);
             if (counts == null) {
                 if (largestLimit == null) {
                     firstLimitFailure = addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_PP, property.getPropertyName(), null, queryBuilder);
@@ -3437,7 +3800,8 @@ public class SchemaExtractor {
     // properties of the objects of P (incoming). The failed single instance query is reported with the context of the relation (common subjects, common objects or followers).
     @Nonnull
     private Set<String> executePropertyRelationInstanceBatches(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
-                                                               @Nonnull Set<String> otherProperties, @Nonnull SchemaExtractorPropertyNodeInfo property,
+                                                               @Nonnull Set<String> otherProperties, @Nullable Set<String> knownPropertyNames,
+                                                               @Nonnull SchemaExtractorPropertyNodeInfo property,
                                                                @Nonnull List<String> instances, @Nonnull Map<String, Long> instanceCounts,
                                                                @Nonnull Set<String> reportedProperties, @Nonnull SchemaExtractorRequestDto request,
                                                                @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
@@ -3452,7 +3816,7 @@ public class SchemaExtractor {
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_VALUES, request.getIncludedProperties().isEmpty()
                         ? StringUtils.EMPTY : buildValuesClause(properties.keySet(), SPARQL_QUERY_BINDING_NAME_PROPERTY));
         return executeInstanceBatches(schema, queryBuilder, instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, otherProperties, instanceCounts,
-                property.getPropertyName(), reportedProperties, message, request);
+                property.getPropertyName(), reportedProperties, message, knownPropertyNames, request);
     }
 
     // The instances of the reference population: the subjects (outgoing) or the objects (incoming, followers) of P; the literal objects are excluded

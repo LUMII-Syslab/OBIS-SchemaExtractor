@@ -295,6 +295,14 @@ maxInstanceLimitForExactCount: 10000000
 # Allowed values: [true, false]
 crossCheckTargetClassesOnNonLiteralPropertyObjectCheckFailure: false
 
+# Description: When the property list is read from the endpoint, properties missing from it are added when a class
+# query without a property list or the property-property discovery returns them. With true the added properties get
+# their own class-to-property checks and class context details; with false they keep only the class links already seen.
+# Required: false
+# Default: false
+# Allowed values: [true, false]
+checkClassPropertyRelationsForNewProperties: false
+
 # ------------------------------------------------------------
 # EXCLUDED NAMESPACES
 # ------------------------------------------------------------
