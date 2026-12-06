@@ -218,10 +218,13 @@ class SchemaExtractorPropertyListExpansionTest {
 
     // the property based source class checks (also their instance based backups) fail: the subject of the property is classified
     // (?x, or the instance in the single instance form); the class list query has no property (?y), the target checks classify ?y,
-    // the source value counts (class context enrichment) have a literal filter
+    // the source value counts (class context enrichment) have a literal filter. The subject lists of the instance based backups (with and
+    // without triple counts) fail too, as the classes of the listed subjects are asked without the property.
     private void failSourceClassChecks() {
         Pattern sourceCheck = Pattern.compile("(\\?x|<" + Pattern.quote(NS) + "[a-z0-9]+>) <" + Pattern.quote(RDF.type.getURI()) + "> \\?class");
         endpoint.failWhen(query -> query.contains("> ?y") && sourceCheck.matcher(query).find() && !query.contains("isLiteral"));
+        Pattern subjectList = Pattern.compile("SELECT (DISTINCT )?\\?x( \\(COUNT\\([^)]*\\) (as|AS) \\?instances\\))? WHERE \\{ \\?x <[^>]+> \\?y ?\\. \\}");
+        endpoint.failWhen(query -> subjectList.matcher(query).find());
     }
 
     // the class based outgoing property checks of A (full, LIMIT and instance based) fail

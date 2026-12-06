@@ -301,7 +301,7 @@ class SchemaExtractorMessageModelTest {
     void failedClassQueriesOfSmallClassReportTheFirstFailedInstanceWithText() {
         SchemaExtractorRequestDto request = request(SchemaExtractorRequestDto.DistinctQueryMode.no);
         fail(request, List.of(FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT, FIND_PROPERTY_SOURCES_WITHOUT_TRIPLE_COUNT, FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_INSTANCES,
-                FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE, FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS, FIND_INSTANCE_OUTGOING_PROPERTIES,
+                FIND_CLASSES_FOR_SINGLE_INSTANCE, FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS, FIND_INSTANCE_OUTGOING_PROPERTIES,
                 FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES));
 
         Schema schema = run("small-class-instances", request);

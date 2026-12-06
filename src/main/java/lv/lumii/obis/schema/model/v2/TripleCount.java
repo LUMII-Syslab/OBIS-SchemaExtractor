@@ -10,6 +10,7 @@ public class TripleCount {
 
     private Long tripleCount;
     private Long tripleCountBase;
+    private Boolean tripleCountEstimated;
 
     /**
      * The count is found from partial data only (LIMIT based query, a sample of instances or partially covered instances);

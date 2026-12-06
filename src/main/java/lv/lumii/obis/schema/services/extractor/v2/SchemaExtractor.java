@@ -1297,7 +1297,7 @@ public class SchemaExtractor {
         }
     }
 
-    // A failed count is estimated as total - (the other count), if the full total triple count (not a partial count with a count base)
+    // A failed count is estimated as total - (the other count), if the full total triple count (not a partial count with a count base or an estimated lower bound)
     // and the other count are known; an estimated 0 is not used, if the existence check has found such values.
     // Otherwise the failure is reported and the existence check is run (if it has not been run already).
     private void finishFailedPropertyValueCount(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable SchemaExtractorClassNodeInfo sourceClass,
@@ -1306,7 +1306,7 @@ public class SchemaExtractor {
         if (sourceClass == null) {
             total = nonNegativeCount(property.getTripleCount());
         } else {
-            total = sourceClass.getTripleCountBase() == null ? nonNegativeCount(sourceClass.getTripleCount()) : null;
+            total = sourceClass.getTripleCountBase() == null && !isTrue(sourceClass.getTripleCountEstimated()) ? nonNegativeCount(sourceClass.getTripleCount()) : null;
         }
         Long otherCount = nonNegativeCount(propertyValueCount(property, sourceClass, !literal));
         String relatedEntity = sourceClass == null ? null : sourceClass.getClassName();
@@ -1714,34 +1714,43 @@ public class SchemaExtractor {
             setPropertyQuality(property, direction, QUALITY_OK);
         }
 
-        // c) instance based check for a small property without blank node subjects (objects)
+        // c) instance based check for a small property without blank node subjects (objects); the instances are read with their triple counts
+        // if possible, so that the instance classes can be queried without the property triples (see readPropertyClassInstanceBatch)
         if (!isSmallEntity(getPropertyInstanceCount(property, direction)) || !hasNoBlankNodes(schema, property, request, direction)) {
             return;
         }
-        List<String> instances = readPropertyInstances(schema, property, request, direction);
-        if (instances == null || instances.size() > SMALL_ENTITY_SIZE) {
+        Map<String, Long> instanceCounts = readPropertyInstances(schema, property, request, direction);
+        if (instanceCounts == null || instanceCounts.size() > SMALL_ENTITY_SIZE) {
             return;
         }
+        List<String> instances = new ArrayList<>(instanceCounts.keySet());
+        Set<String> failedCountLookups = new HashSet<>();
         Set<String> coveredInstances = new HashSet<>(instances);
         Map<SchemaClass, Long> classCounts = new HashMap<>();
-        SchemaExtractorQueries query = direction == LinkedClassType.SOURCE
-                ? selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_INSTANCES, FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_INSTANCES_DISTINCT)
-                : selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_INSTANCES, FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_INSTANCES_DISTINCT);
+        Set<SchemaClass> estimatedClasses = new HashSet<>();
         for (String classificationProperty : failedClassifications) {
             Map<String, SchemaClass> classesByName = classesByClassification.get(classificationProperty);
-            SparqlQueryBuilder queryBuilder = buildPropertyClassesQuery(query, property, classificationProperty, classesByName, request);
             Map<String, Long> counts = new HashMap<>();
-            Set<String> covered = executeInstanceBatches(schema, queryBuilder, instances, SPARQL_QUERY_BINDING_NAME_CLASS, classesByName.keySet(), counts,
-                    property.getPropertyName(), reportedProperties, null, null, request);
+            Set<String> estimatedClassNames = new HashSet<>();
+            Set<String> covered = executePropertyClassInstanceBatches(schema, property, classificationProperty, classesByName, instances, instanceCounts,
+                    failedCountLookups, counts, estimatedClassNames, reportedProperties, request, direction);
             coveredInstances.retainAll(covered);
             counts.forEach((className, count) -> classCounts.put(classesByName.get(className), count));
+            for (String className : estimatedClassNames) {
+                estimatedClasses.add(classesByName.get(className));
+            }
         }
         boolean complete = coveredInstances.size() == instances.size();
         // the counts are used if at least 30% of the instances are covered by successful queries
         boolean countsUsable = complete || coveredInstances.size() * 10L >= instances.size() * 3L;
         // a retained partial count has the number of successfully checked instances (also with empty answers) as its base
         Long countBase = !complete && countsUsable ? (long) coveredInstances.size() : null;
-        classCounts.forEach((clazz, count) -> addClassPropertyLink(clazz, property.getPropertyName(), countsUsable ? count : null, countBase, complete, !complete, direction));
+        // an estimated count (a lower bound) is recounted like a partial count
+        for (Map.Entry<SchemaClass, Long> classCount : classCounts.entrySet()) {
+            boolean estimated = countsUsable && estimatedClasses.contains(classCount.getKey());
+            addClassPropertyLink(classCount.getKey(), property.getPropertyName(), countsUsable ? classCount.getValue() : null, countBase, complete,
+                    !complete || estimated, estimated, direction);
+        }
         if (complete) {
             setPropertyQuality(property, direction, QUALITY_OK);
         } else if (!coveredInstances.isEmpty() && getPropertyQuality(property, direction) != QUALITY_OK) {
@@ -2100,6 +2109,7 @@ public class SchemaExtractor {
                                           @Nonnull LinkedClassType direction) {
         SchemaExtractorClassNodeInfo linkedClass = new SchemaExtractorClassNodeInfo(clazz.getFullName(), link.getTripleCount(), clazz.getClassificationProperty(), clazz.getIsLiteral());
         linkedClass.setTripleCountBase(link.getTripleCountBase());
+        linkedClass.setTripleCountEstimated(link.getTripleCountEstimated());
         getPropertyLinkedClasses(property, direction).add(linkedClass);
     }
 
@@ -2154,10 +2164,8 @@ public class SchemaExtractor {
             return coveredInstances;
         }
         if (instances.size() == 1) {
-            // only the first failed single instance query of the property (class) is reported, failed multi-instance queries are not reported
-            if (reportedEntities.add(entity)) {
-                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, entity, null, batchQueryBuilder, failureText);
-            }
+            // failed multi-instance queries are not reported
+            reportSingletonFailure(schema, entity, batchQueryBuilder, failureText, reportedEntities);
             return coveredInstances;
         }
         int partSize = instances.size() > 100 ? 100 : (instances.size() > 10 ? 10 : 1);
@@ -2181,10 +2189,6 @@ public class SchemaExtractor {
             case FIND_INSTANCE_OUTGOING_PROPERTIES_DISTINCT -> FIND_SINGLE_INSTANCE_OUTGOING_PROPERTIES_DISTINCT;
             case FIND_INSTANCE_INCOMING_PROPERTIES -> FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES;
             case FIND_INSTANCE_INCOMING_PROPERTIES_DISTINCT -> FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES_DISTINCT;
-            case FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_INSTANCES -> FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE;
-            case FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_INSTANCES_DISTINCT -> FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE_DISTINCT;
-            case FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_INSTANCES -> FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE;
-            case FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_INSTANCES_DISTINCT -> FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE_DISTINCT;
             default -> null;
         };
         if (singleInstanceQuery == null) {
@@ -2194,6 +2198,162 @@ public class SchemaExtractor {
         singleInstanceQueryBuilder.getContextMap().putAll(queryBuilder.getContextMap());
         singleInstanceQueryBuilder.getContextMap().remove(SPARQL_QUERY_BINDING_NAME_INSTANCE_VALUES);
         return singleInstanceQueryBuilder.withContextParam(SPARQL_QUERY_BINDING_NAME_INSTANCE, instances.get(0));
+    }
+
+    // Only the first failed single instance query of the property (class) is reported
+    private void reportSingletonFailure(@Nonnull Schema schema, @Nonnull String entity, @Nonnull SparqlQueryBuilder queryBuilder, @Nullable String failureText,
+                                        @Nonnull Set<String> reportedEntities) {
+        if (reportedEntities.add(entity)) {
+            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, entity, null, queryBuilder, failureText);
+        }
+    }
+
+    // The instance based check of the property classes (directClassCheckForProperty, step c): readPropertyClassInstanceBatch for all instances and,
+    // if it fails, for parts of 100, 10 and 1 instances (only the failed parts are split), as in executeInstanceBatches. Returns the instances covered
+    // by the successful (also empty) answers; the class counts are summed up, the classes with an estimated count are added to estimatedClasses.
+    @Nonnull
+    private Set<String> executePropertyClassInstanceBatches(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull String classificationProperty,
+                                                            @Nonnull Map<String, SchemaClass> classesByName, @Nonnull List<String> instances,
+                                                            @Nonnull Map<String, Long> instanceCounts, @Nonnull Set<String> failedCountLookups,
+                                                            @Nonnull Map<String, Long> counts, @Nonnull Set<String> estimatedClasses, @Nonnull Set<String> reportedProperties,
+                                                            @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
+        Set<String> coveredInstances = new HashSet<>();
+        if (instances.isEmpty()) {
+            return coveredInstances;
+        }
+        Map<String, Long> batchCounts = readPropertyClassInstanceBatch(schema, property, classificationProperty, classesByName, instances, instanceCounts,
+                failedCountLookups, estimatedClasses, reportedProperties, request, direction);
+        if (batchCounts != null) {
+            for (Map.Entry<String, Long> batchCount : batchCounts.entrySet()) {
+                counts.merge(batchCount.getKey(), batchCount.getValue(), Long::sum);
+            }
+            coveredInstances.addAll(instances);
+            return coveredInstances;
+        }
+        if (instances.size() == 1) {
+            return coveredInstances;
+        }
+        int partSize = instances.size() > 100 ? 100 : (instances.size() > 10 ? 10 : 1);
+        for (List<String> part : Lists.partition(instances, partSize)) {
+            coveredInstances.addAll(executePropertyClassInstanceBatches(schema, property, classificationProperty, classesByName, part, instanceCounts,
+                    failedCountLookups, counts, estimatedClasses, reportedProperties, request, direction));
+        }
+        return coveredInstances;
+    }
+
+    // The class counts of a batch of property instances. If all instances have the same known triple count, the class membership counts of the instances
+    // are multiplied by it (the instance classes are not queried together with the property triples); otherwise, or if this fails, the class triple counts
+    // of the instances are queried (FIND_PROPERTY_SOURCES / TARGETS_WITH_TRIPLE_COUNT_FOR_INSTANCES). A single instance: readPropertyClassSingleton.
+    // Returns null if the query failed.
+    @Nullable
+    private Map<String, Long> readPropertyClassInstanceBatch(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull String classificationProperty,
+                                                             @Nonnull Map<String, SchemaClass> classesByName, @Nonnull List<String> instances,
+                                                             @Nonnull Map<String, Long> instanceCounts, @Nonnull Set<String> failedCountLookups,
+                                                             @Nonnull Set<String> estimatedClasses, @Nonnull Set<String> reportedProperties,
+                                                             @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
+        if (instances.size() == 1) {
+            return readPropertyClassSingleton(schema, property, classificationProperty, classesByName, instances.get(0), instanceCounts, failedCountLookups,
+                    estimatedClasses, reportedProperties, request, direction);
+        }
+        Long tripleCount = instanceCounts.get(instances.get(0));
+        boolean sameTripleCount = tripleCount != null && tripleCount > 0;
+        for (String instance : instances) {
+            sameTripleCount = sameTripleCount && tripleCount.equals(instanceCounts.get(instance));
+        }
+        if (sameTripleCount) {
+            SchemaExtractorQueries query = selectQuery(request.getExactCountCalculations(), FIND_CLASS_MEMBERSHIP_COUNTS_FOR_INSTANCES, FIND_CLASS_MEMBERSHIP_COUNTS_FOR_INSTANCES_DISTINCT);
+            SparqlQueryBuilder queryBuilder = buildPropertyClassesQuery(query, property, classificationProperty, classesByName, request).withInstanceValues(instances);
+            Map<String, Long> memberships = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_CLASS, classesByName.keySet(), true);
+            Map<String, Long> counts = memberships == null ? null : weightClassMemberships(memberships, tripleCount);
+            if (counts != null) {
+                return counts;
+            }
+        }
+        SchemaExtractorQueries query = direction == LinkedClassType.SOURCE
+                ? selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_INSTANCES, FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_INSTANCES_DISTINCT)
+                : selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_INSTANCES, FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_INSTANCES_DISTINCT);
+        SparqlQueryBuilder queryBuilder = buildPropertyClassesQuery(query, property, classificationProperty, classesByName, request).withInstanceValues(instances);
+        return readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_CLASS, classesByName.keySet(), true);
+    }
+
+    // A single property instance: its classes (without the property triples) multiplied by its triple count. A triple count not known from the instance
+    // list is asked once per instance (FIND_PROPERTY_TRIPLE_COUNT_FOR_SUBJECT / OBJECT_INSTANCE); if it is not found, each class of the instance gets 1
+    // (a lower bound) and is added to estimatedClasses, the instance is covered. Only the first failed query of the property is reported.
+    // Returns null if the class query failed.
+    @Nullable
+    private Map<String, Long> readPropertyClassSingleton(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull String classificationProperty,
+                                                         @Nonnull Map<String, SchemaClass> classesByName, @Nonnull String instance,
+                                                         @Nonnull Map<String, Long> instanceCounts, @Nonnull Set<String> failedCountLookups,
+                                                         @Nonnull Set<String> estimatedClasses, @Nonnull Set<String> reportedProperties,
+                                                         @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
+        SchemaExtractorQueries query = selectQuery(request.getExactCountCalculations(), FIND_CLASSES_FOR_SINGLE_INSTANCE, FIND_CLASSES_FOR_SINGLE_INSTANCE_DISTINCT);
+        SparqlQueryBuilder queryBuilder = buildPropertyClassesQuery(query, property, classificationProperty, classesByName, request)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_INSTANCE, instance);
+        QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+        if (queryResponse.hasErrors()) {
+            reportSingletonFailure(schema, property.getPropertyName(), queryBuilder, null, reportedProperties);
+            return null;
+        }
+        Map<String, Long> memberships = new LinkedHashMap<>();
+        for (QueryResult queryResult : queryResponse.getResults()) {
+            QueryResultObject classObject = queryResult.getResultObject(SPARQL_QUERY_BINDING_NAME_CLASS);
+            if (classObject == null) {
+                reportSingletonFailure(schema, property.getPropertyName(), queryBuilder, null, reportedProperties);
+                return null;
+            }
+            // a blank node class is not a schema class
+            String className = classObject.getFullName();
+            if (className != null && classesByName.containsKey(className)) {
+                memberships.merge(className, 1L, Long::sum);
+            }
+        }
+        if (memberships.isEmpty()) {
+            return memberships;
+        }
+        Long tripleCount = instanceCounts.get(instance);
+        if (tripleCount == null && !failedCountLookups.contains(instance)) {
+            SchemaExtractorQueries countQuery = direction == LinkedClassType.SOURCE
+                    ? selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_TRIPLE_COUNT_FOR_SUBJECT_INSTANCE, FIND_PROPERTY_TRIPLE_COUNT_FOR_SUBJECT_INSTANCE_DISTINCT)
+                    : selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_TRIPLE_COUNT_FOR_OBJECT_INSTANCE, FIND_PROPERTY_TRIPLE_COUNT_FOR_OBJECT_INSTANCE_DISTINCT);
+            SparqlQueryBuilder countQueryBuilder = new SparqlQueryBuilder(request.getQueries().get(countQuery.name()), countQuery)
+                    .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
+                    .withContextParam(SPARQL_QUERY_BINDING_NAME_INSTANCE, instance);
+            QueryResponse countResponse = sparqlEndpointProcessor.read(request, countQueryBuilder);
+            tripleCount = !countResponse.hasErrors() && countResponse.getResults().size() == 1
+                    ? parseCount(countResponse.getResults().get(0).getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT)) : null;
+            if (tripleCount == null) {
+                failedCountLookups.add(instance);
+                reportSingletonFailure(schema, property.getPropertyName(), countQueryBuilder, null, reportedProperties);
+            } else {
+                instanceCounts.put(instance, tripleCount);
+            }
+        }
+        if (tripleCount == null) {
+            estimatedClasses.addAll(memberships.keySet());
+            return memberships;
+        }
+        if (tripleCount == 0L) {
+            return new HashMap<>();
+        }
+        Map<String, Long> counts = weightClassMemberships(memberships, tripleCount);
+        if (counts == null) {
+            reportSingletonFailure(schema, property.getPropertyName(), queryBuilder, null, reportedProperties);
+        }
+        return counts;
+    }
+
+    // The class membership counts multiplied by the triple count of an instance; null on an overflow
+    @Nullable
+    private Map<String, Long> weightClassMemberships(@Nonnull Map<String, Long> memberships, long tripleCount) {
+        Map<String, Long> counts = new LinkedHashMap<>();
+        try {
+            for (Map.Entry<String, Long> membership : memberships.entrySet()) {
+                counts.put(membership.getKey(), Math.multiplyExact(membership.getValue(), tripleCount));
+            }
+        } catch (ArithmeticException e) {
+            return null;
+        }
+        return counts;
     }
 
     // Reads the grouped counts (or only the key values) of the accepted keys; returns null if the query failed or returned an invalid count.
@@ -2315,18 +2475,59 @@ public class SchemaExtractor {
         return classBlankInstances.get(clazz);
     }
 
+    // The property subjects (SOURCE) or objects (TARGET) with their triple counts, in the order of the answer; if this query fails, the instances
+    // without counts (null values). Returns null if both queries failed (reported with the query with counts, the other one in the message note).
     @Nullable
-    protected List<String> readPropertyInstances(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request,
-                                                 @Nonnull LinkedClassType direction) {
+    protected Map<String, Long> readPropertyInstances(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request,
+                                                      @Nonnull LinkedClassType direction) {
+        SchemaExtractorQueries countedQuery = direction == LinkedClassType.SOURCE
+                ? selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_SUBJECTS_INSTANCES_WITH_TRIPLE_COUNT, FIND_PROPERTY_SUBJECTS_INSTANCES_WITH_TRIPLE_COUNT_DISTINCT)
+                : selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_OBJECTS_INSTANCES_WITH_TRIPLE_COUNT, FIND_PROPERTY_OBJECTS_INSTANCES_WITH_TRIPLE_COUNT_DISTINCT);
+        SparqlQueryBuilder countedQueryBuilder = new SparqlQueryBuilder(request.getQueries().get(countedQuery.name()), countedQuery)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
+        Map<String, Long> instanceCounts = readCountedInstances(sparqlEndpointProcessor.read(request, countedQueryBuilder));
+        if (instanceCounts != null) {
+            return instanceCounts;
+        }
         SchemaExtractorQueries query = direction == LinkedClassType.SOURCE ? FIND_PROPERTY_SUBJECTS_INSTANCES : FIND_PROPERTY_OBJECTS_INSTANCES;
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
         List<String> instances = readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
         if (instances == null) {
-            addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, property.getPropertyName(), null, queryBuilder,
-                    "Property " + (direction == LinkedClassType.SOURCE ? "subject" : "object") + " enumeration not successful. The instance-based fallback can not be used.");
+            SchemaExtractorMessage message = addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, property.getPropertyName(), null,
+                    countedQueryBuilder, "Property " + (direction == LinkedClassType.SOURCE ? "subject" : "object") + " enumeration not successful. The instance-based fallback can not be used.");
+            message.setNote("Query " + query.name() + " failing, as well");
+            return null;
         }
-        return instances;
+        instanceCounts = new LinkedHashMap<>();
+        for (String instance : instances) {
+            instanceCounts.put(instance, null);
+        }
+        return instanceCounts;
+    }
+
+    // The IRI values of ?x with their counts (literals are skipped, as in readInstances); null if the query failed or a row has no ?x,
+    // no valid positive count or a repeated ?x
+    @Nullable
+    private Map<String, Long> readCountedInstances(@Nonnull QueryResponse queryResponse) {
+        if (queryResponse.hasErrors()) {
+            return null;
+        }
+        Map<String, Long> instanceCounts = new LinkedHashMap<>();
+        for (QueryResult queryResult : queryResponse.getResults()) {
+            QueryResultObject instance = queryResult.getResultObject(SPARQL_QUERY_BINDING_NAME_X);
+            if (instance == null) {
+                return null;
+            }
+            if (isTrue(instance.getIsLiteral()) || instance.getValue() == null) {
+                continue;
+            }
+            Long count = parseCount(queryResult.getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
+            if (count == null || count == 0L || instanceCounts.put(SchemaUtil.addAngleBracketsToString(instance.getValue()), count) != null) {
+                return null;
+            }
+        }
+        return instanceCounts;
     }
 
     @Nonnull
@@ -2473,11 +2674,20 @@ public class SchemaExtractor {
     @Nonnull
     private TripleCount addClassPropertyLink(@Nonnull SchemaClass clazz, @Nonnull String propertyName, @Nullable Long count, @Nullable Long countBase,
                                              boolean replaceCount, boolean partialCount, @Nonnull LinkedClassType direction) {
+        return addClassPropertyLink(clazz, propertyName, count, countBase, replaceCount, partialCount, false, direction);
+    }
+
+    // An estimated count (a lower bound) does not replace an exact count (without a count base and not estimated)
+    @Nonnull
+    private TripleCount addClassPropertyLink(@Nonnull SchemaClass clazz, @Nonnull String propertyName, @Nullable Long count, @Nullable Long countBase,
+                                             boolean replaceCount, boolean partialCount, boolean estimatedCount, @Nonnull LinkedClassType direction) {
         TripleCount link = getClassPropertyLinks(clazz, direction).computeIfAbsent(propertyName, name -> new TripleCount(null, null));
-        if (count != null && (replaceCount || link.getTripleCount() == null)) {
+        boolean replace = replaceCount && (!estimatedCount || link.getTripleCountBase() != null || isTrue(link.getTripleCountEstimated()));
+        if (count != null && (replace || link.getTripleCount() == null)) {
             link.setTripleCount(count);
             link.setTripleCountBase(countBase);
             link.setPartialCount(partialCount);
+            link.setTripleCountEstimated(estimatedCount ? Boolean.TRUE : null);
         }
         return link;
     }
@@ -2509,7 +2719,7 @@ public class SchemaExtractor {
 
     // The counts of the property discovery from classes (readPropertiesForClass) answer the class based check query of the same scope (limit; null - the
     // full class), as it is the same query without VALUES. They are filtered as the query answer would be (the checked properties and, in the property
-    // list expansion, the new ones); an existing count that the answer would not change (a full count, or any count for a LIMIT query) is left out.
+    // list expansion, the new ones); an existing count that the answer would not change (a full count that is not estimated, or any count for a LIMIT query) is left out.
     // For the full class they are not used if a link of a checked property without a count (or with a partial count to be recounted) is missing from them.
     // Returns null if there are no such counts.
     @Nullable
@@ -2537,7 +2747,7 @@ public class SchemaExtractor {
                 continue;
             }
             TripleCount link = links.get(propertyName);
-            if (link != null && link.getTripleCount() != null && (limit != null || link.getTripleCountBase() == null)) {
+            if (link != null && link.getTripleCount() != null && (limit != null || (link.getTripleCountBase() == null && !isTrue(link.getTripleCountEstimated())))) {
                 continue;
             }
             counts.put(propertyName, entry.getValue());
@@ -3364,14 +3574,14 @@ public class SchemaExtractor {
     }
 
     // The largest limit worth asking for the data types of a property in a source class: the source triple count extrapolated to the whole property
-    // (property triple count x source triple count / source count base, at most the property triple count) when the source count is limit based;
+    // (property triple count x source triple count / source count base, at most the property triple count) when the source count is limit based (and not estimated);
     // otherwise the smaller of the property triple count and the class instance count (the known one, if only one is known)
     @Nullable
     private Long sourceDataTypeLimitCap(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorClassNodeInfo sourceClass) {
         Long propertyTotal = nonNegativeCount(property.getTripleCount());
         Long sourceCount = nonNegativeCount(sourceClass.getTripleCount());
         Long base = sourceClass.getTripleCountBase();
-        if (propertyTotal != null && sourceCount != null && base != null && base > 0) {
+        if (propertyTotal != null && sourceCount != null && base != null && base > 0 && !isTrue(sourceClass.getTripleCountEstimated())) {
             BigDecimal total = BigDecimal.valueOf(propertyTotal);
             return total.multiply(BigDecimal.valueOf(sourceCount)).divideToIntegralValue(BigDecimal.valueOf(base)).min(total).longValueExact();
         }
@@ -5116,6 +5326,7 @@ public class SchemaExtractor {
                     internalDto.getMinInverseCardinality(), internalDto.getMinInverseCardinalityAssertionSize(), internalDto.getMaxInverseCardinality(), internalDto.getMaxInverseCardinalityAssertionSize(),
                     internalDto.getImportanceIndex(), internalDto.getDataTypes());
             details.setObjectTripleRatio(internalDto.getObjectTripleRatio());
+            details.setTripleCountEstimated(internalDto.getTripleCountEstimated());
             linkedClasses.add(details);
         }
         return sortPropertyLinkedClassesByImportanceIndexAndTripleCount(linkedClasses);

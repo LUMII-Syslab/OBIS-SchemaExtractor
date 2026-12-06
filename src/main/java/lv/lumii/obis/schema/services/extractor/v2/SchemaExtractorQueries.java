@@ -263,11 +263,23 @@ public enum SchemaExtractorQueries {
     FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_INSTANCES_DISTINCT(
             "SELECT ?class (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?y ?class WHERE { <instanceValuesClause> <classValuesClause> ?x <property> ?y. ?x <classificationProperty> ?class. }}} GROUP BY ?class", QueryType.SMALL
     ),
-    FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE(
-            "SELECT ?class (COUNT(*) as ?instances) WHERE { <classValuesClause> <instance> <property> ?y. <instance> <classificationProperty> ?class. } GROUP BY ?class", QueryType.SMALL
+    FIND_CLASSES_FOR_SINGLE_INSTANCE(
+            "SELECT ?class WHERE { <classValuesClause> <instance> <classificationProperty> ?class. }", QueryType.SMALL
     ),
-    FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE_DISTINCT(
-            "SELECT ?class (COUNT(*) as ?instances) WHERE { { SELECT DISTINCT ?y ?class WHERE { <classValuesClause> <instance> <property> ?y. <instance> <classificationProperty> ?class. }}} GROUP BY ?class", QueryType.SMALL
+    FIND_CLASSES_FOR_SINGLE_INSTANCE_DISTINCT(
+            "SELECT DISTINCT ?class WHERE { <classValuesClause> <instance> <classificationProperty> ?class. }", QueryType.SMALL
+    ),
+    FIND_PROPERTY_TRIPLE_COUNT_FOR_SUBJECT_INSTANCE(
+            "SELECT (COUNT(*) as ?instances) WHERE { <instance> <property> ?y. }", QueryType.SMALL
+    ),
+    FIND_PROPERTY_TRIPLE_COUNT_FOR_SUBJECT_INSTANCE_DISTINCT(
+            "SELECT (COUNT(DISTINCT ?y) as ?instances) WHERE { <instance> <property> ?y. }", QueryType.SMALL
+    ),
+    FIND_CLASS_MEMBERSHIP_COUNTS_FOR_INSTANCES(
+            "SELECT ?class (COUNT(*) as ?instances) WHERE { <instanceValuesClause> <classValuesClause> ?x <classificationProperty> ?class. } GROUP BY ?class", QueryType.SMALL
+    ),
+    FIND_CLASS_MEMBERSHIP_COUNTS_FOR_INSTANCES_DISTINCT(
+            "SELECT ?class (COUNT(DISTINCT ?x) as ?instances) WHERE { <instanceValuesClause> <classValuesClause> ?x <classificationProperty> ?class. } GROUP BY ?class", QueryType.SMALL
     ),
     FIND_PROPERTY_SOURCE_TRIPLE_COUNT(
             "SELECT (COUNT(?x) as ?instances) WHERE {?x <property> ?y. ?x <classificationProperty> <sourceClass>. }", QueryType.SMALL
@@ -319,11 +331,11 @@ public enum SchemaExtractorQueries {
     FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_INSTANCES_DISTINCT(
             "SELECT ?class (COUNT(?x) as ?instances) WHERE { { SELECT DISTINCT ?x ?y ?class WHERE { <instanceValuesClause> <classValuesClause> ?y <property> ?x. ?x <classificationProperty> ?class. }}} GROUP BY ?class", QueryType.SMALL
     ),
-    FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE(
-            "SELECT ?class (COUNT(*) as ?instances) WHERE { <classValuesClause> ?y <property> <instance>. <instance> <classificationProperty> ?class. } GROUP BY ?class", QueryType.SMALL
+    FIND_PROPERTY_TRIPLE_COUNT_FOR_OBJECT_INSTANCE(
+            "SELECT (COUNT(*) as ?instances) WHERE { ?y <property> <instance>. }", QueryType.SMALL
     ),
-    FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE_DISTINCT(
-            "SELECT ?class (COUNT(*) as ?instances) WHERE { { SELECT DISTINCT ?y ?class WHERE { <classValuesClause> ?y <property> <instance>. <instance> <classificationProperty> ?class. }}} GROUP BY ?class", QueryType.SMALL
+    FIND_PROPERTY_TRIPLE_COUNT_FOR_OBJECT_INSTANCE_DISTINCT(
+            "SELECT (COUNT(DISTINCT ?y) as ?instances) WHERE { ?y <property> <instance>. }", QueryType.SMALL
     ),
     FIND_PROPERTY_TARGET_TRIPLE_COUNT(
             "SELECT (COUNT(?x) as ?instances) WHERE {?x <property> ?y. ?y <classificationProperty> <targetClass>. }", QueryType.SMALL
@@ -361,6 +373,18 @@ public enum SchemaExtractorQueries {
             "SELECT ?property (COUNT(*) as ?instances) WHERE { { SELECT DISTINCT ?property ?y WHERE { <valuesClause> ?y ?property <instance> . }}} GROUP BY ?property", QueryType.SMALL
     ),
 
+    FIND_PROPERTY_SUBJECTS_INSTANCES_WITH_TRIPLE_COUNT(
+            "SELECT ?x (COUNT(*) as ?instances) WHERE { ?x <property> ?y. } GROUP BY ?x", QueryType.LARGE
+    ),
+    FIND_PROPERTY_SUBJECTS_INSTANCES_WITH_TRIPLE_COUNT_DISTINCT(
+            "SELECT ?x (COUNT(DISTINCT ?y) as ?instances) WHERE { ?x <property> ?y. } GROUP BY ?x", QueryType.LARGE
+    ),
+    FIND_PROPERTY_OBJECTS_INSTANCES_WITH_TRIPLE_COUNT(
+            "SELECT ?x (COUNT(*) as ?instances) WHERE { ?y <property> ?x. } GROUP BY ?x", QueryType.LARGE
+    ),
+    FIND_PROPERTY_OBJECTS_INSTANCES_WITH_TRIPLE_COUNT_DISTINCT(
+            "SELECT ?x (COUNT(DISTINCT ?y) as ?instances) WHERE { ?y <property> ?x. } GROUP BY ?x", QueryType.LARGE
+    ),
     FIND_PROPERTY_SUBJECTS_INSTANCES(
             "SELECT DISTINCT ?x WHERE { ?x <property> ?y. }", QueryType.LARGE
     ),

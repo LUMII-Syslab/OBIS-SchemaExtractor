@@ -155,9 +155,10 @@ class SchemaExtractorPropertyDiscoveryCountsTest {
         }
     }
 
-    // a property based source class query: the subject (?x or an instance) has the class ?class
+    // a property based source class query: the subject (?x or an instance) has the class ?class; also the class queries of the property
+    // instances without the property (VALUES ?x, or a single instance without ?x) in the instance based check
     private static boolean isPropertySourceQuery(String query) {
-        return PROPERTY_SOURCE_QUERY.matcher(query).find() && query.contains("> ?y");
+        return PROPERTY_SOURCE_QUERY.matcher(query).find() && (query.contains("> ?y") || query.contains("VALUES ?x") || !query.contains("?x"));
     }
 
     // an outgoing property query of the given class (with or without counts, with or without a LIMIT)

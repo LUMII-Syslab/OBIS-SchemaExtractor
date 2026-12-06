@@ -221,7 +221,7 @@ class SchemaExtractorValueSampleTest {
         SchemaExtractorRequestDto request = request();
         // the source classes of t and w: the property based query fails, the class based query of A fails, so do the instance queries of a2;
         // A gets a partial count (the base 1), so a failed count is not estimated
-        endpoint.failWhen(query -> (query.contains(iri("t")) || query.contains(iri("w"))) && query.contains("?class"));
+        endpoint.failWhen(query -> query.contains("?class") && (query.contains(iri("t")) || query.contains(iri("w")) || isInstanceQuery(query)));
         endpoint.failWhen(query -> query.contains("GROUP BY ?property") && query.contains(iri("A")) && !isInstanceQuery(query));
         endpoint.failWhen(query -> query.contains("GROUP BY ?property") && isInstanceQuery(query) && query.contains(iri("a2")));
         fail(request, "COUNT_PROPERTY_URL_VALUES_FOR_SOURCE");
@@ -368,6 +368,8 @@ class SchemaExtractorValueSampleTest {
         SchemaExtractorRequestDto request = request();
         failAllPropertyCounts(request);
         endpoint.respondWhen(query -> query.contains(SAMPLE_QUERY_TEXT) && query.contains(iri("p")), sampleResponse(5, 0));
+        // the object list with triple counts fails, the object list without counts answers b1, b2, a1, a2
+        fail(request, "FIND_PROPERTY_OBJECTS_INSTANCES_WITH_TRIPLE_COUNT");
         mark(request, "FIND_PROPERTY_OBJECTS_INSTANCES");
         StringBuilder objects = new StringBuilder();
         for (String object : List.of("b1", "b2", "a1", "a2")) {
@@ -380,13 +382,13 @@ class SchemaExtractorValueSampleTest {
                 "FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_WITH_LIMITS", "FIND_INSTANCE_INCOMING_PROPERTIES", "FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES")) {
             fail(request, queryName);
         }
-        // the single instance target class query answers only for b1
-        mark(request, "FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE");
-        endpoint.failWhen(query -> query.contains(marker("FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE")) && !query.contains(iri("b1")));
+        // the class query of a single instance answers only for b1
+        mark(request, "FIND_CLASSES_FOR_SINGLE_INSTANCE");
+        endpoint.failWhen(query -> query.contains(marker("FIND_CLASSES_FOR_SINGLE_INSTANCE")) && !query.contains(iri("b1")));
 
         Schema schema = run("targets-sampled-absence-floor", request);
 
-        assertThat(executed("FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE")).anyMatch(query -> query.contains(iri("p")) && query.contains(iri("b1")));
+        assertThat(executed("FIND_CLASSES_FOR_SINGLE_INSTANCE")).anyMatch(query -> query.contains(iri("b1")));
         assertThat(property(schema, "p").getTargetClassesOK()).isEqualTo(3);
     }
 
@@ -400,7 +402,8 @@ class SchemaExtractorValueSampleTest {
         failAllPropertyCounts(request);
         endpoint.respondWhen(query -> query.contains(SAMPLE_QUERY_TEXT) && query.contains(iri("p")), sampleResponse(5, 0));
         // the property, instance and class based target class checks fail: only the individual pairs are left
-        for (String queryName : List.of("FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT", "FIND_PROPERTY_TARGETS_WITHOUT_TRIPLE_COUNT", "FIND_PROPERTY_OBJECTS_INSTANCES",
+        for (String queryName : List.of("FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT", "FIND_PROPERTY_TARGETS_WITHOUT_TRIPLE_COUNT",
+                "FIND_PROPERTY_OBJECTS_INSTANCES_WITH_TRIPLE_COUNT", "FIND_PROPERTY_OBJECTS_INSTANCES",
                 "FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS", "FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_WITH_LIMITS",
                 "FIND_INSTANCE_INCOMING_PROPERTIES", "FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES")) {
             fail(request, queryName);
@@ -568,7 +571,7 @@ class SchemaExtractorValueSampleTest {
     // an instance check query: a batch with a VALUES ?x clause, or a single instance query - the only grouped
     // query without ?x
     private static boolean isInstanceQuery(String query) {
-        return query.contains("VALUES ?x") || ((query.contains("GROUP BY ?class") || query.contains("GROUP BY ?property")) && !query.contains("?x"));
+        return query.contains("VALUES ?x") || ((query.contains("?class") || query.contains("GROUP BY ?property")) && !query.contains("?x"));
     }
 
     private static String iri(String localName) {

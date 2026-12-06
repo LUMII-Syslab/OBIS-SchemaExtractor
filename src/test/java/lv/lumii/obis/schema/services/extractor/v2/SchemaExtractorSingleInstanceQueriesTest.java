@@ -31,7 +31,8 @@ import static org.assertj.core.api.Assertions.tuple;
 /**
  * Single instance queries against an in-memory SPARQL endpoint, where selected queries fail: an instance check of a
  * single instance binds the instance directly into its own query (FIND_..._SINGLE_INSTANCE...), without a VALUES clause; batches of more
- * instances keep VALUES ?x. The query names are used as strings, so that the class compiles also on a build without the new queries.
+ * instances keep VALUES ?x. The instance based check of the property classes asks the classes of a single instance without the property
+ * (FIND_CLASSES_FOR_SINGLE_INSTANCE), its triple count is known from the instance list. The query names are used as strings, so that the class compiles also on a build without the new queries.
  * Data: A (a1) -p-> B (b1, b2); a1 -name-> literal; C (c1..c3) -r-> b1, c1 -r-> b2.
  * With -Dsingle.dump.dir=folder every scenario writes its source and target classes, its messages and the kinds of its executed instance
  * queries to a file, so that two builds can be compared with a diff.
@@ -39,7 +40,7 @@ import static org.assertj.core.api.Assertions.tuple;
 class SchemaExtractorSingleInstanceQueriesTest {
 
     private static final String NS = "http://example.org/single#";
-    private static final String SOURCES_FOR_SINGLE_INSTANCE = "FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE";
+    private static final String SOURCES_FOR_SINGLE_INSTANCE = "FIND_CLASSES_FOR_SINGLE_INSTANCE";
     private static final String SOURCES_FOR_INSTANCES = "FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT_FOR_INSTANCES";
 
     private Model data;
@@ -67,7 +68,7 @@ class SchemaExtractorSingleInstanceQueriesTest {
         assertLinkedClass(property(schema, "r").getSourceClasses(), "C", 4L);
         assertLinkedClass(property(schema, "r").getTargetClasses(), "B", 4L);
         assertThat(endpoint.getExecutedQueries())
-                .anyMatch(query -> isSingleInstanceQuery(query) && query.contains(iri("a1") + " " + iri("p") + " ?y"))
+                .anyMatch(query -> isSingleInstanceQuery(query) && query.contains("?class") && query.contains(iri("a1")))
                 .noneMatch(query -> query.contains("VALUES ?x") && query.contains(iri("a1")))
                 .anyMatch(query -> query.contains("VALUES ?x") && query.contains(iri("b1")) && query.contains(iri("b2")))
                 .anyMatch(query -> query.contains("VALUES ?x") && query.contains(iri("c1")) && query.contains(iri("c2")) && query.contains(iri("c3")));
@@ -84,7 +85,7 @@ class SchemaExtractorSingleInstanceQueriesTest {
 
         assertLinkedClass(property(schema, "p").getSourceClasses(), "A", 2L);
         assertThat(endpoint.getExecutedQueries())
-                .anyMatch(query -> isSingleInstanceQuery(query) && query.contains("SELECT DISTINCT ?y ?class") && query.contains(iri("a1")))
+                .anyMatch(query -> isSingleInstanceQuery(query) && query.contains("SELECT DISTINCT ?class") && query.contains(iri("a1")))
                 .noneMatch(query -> query.contains("VALUES ?x") && query.contains(iri("a1")));
     }
 
@@ -113,7 +114,9 @@ class SchemaExtractorSingleInstanceQueriesTest {
         assertLinkedClass(property(schema, "r").getSourceClasses(), "C", 4L);
         assertLinkedClass(property(schema, "r").getTargetClasses(), "B", 4L);
         assertThat(messages(schema, "r")).filteredOn(message -> isInstanceType(message)).isEmpty();
-        assertThat(endpoint.getExecutedQueries()).anyMatch(query -> isSingleInstanceQuery(query) && query.contains(iri("c3") + " " + iri("r") + " ?y"));
+        // the triple counts of the instances are known from the instance list: only their classes are asked
+        assertThat(endpoint.getExecutedQueries()).anyMatch(query -> isSingleInstanceQuery(query) && query.contains("?class") && query.contains(iri("c3")))
+                .noneMatch(query -> query.contains(iri("c3") + " " + iri("r") + " ?y"));
     }
 
     @Test
@@ -134,7 +137,8 @@ class SchemaExtractorSingleInstanceQueriesTest {
 
     @Test
     void smallClassWithOneInstanceUsesTheSingleInstancePropertyQuery() {
-        endpoint.failWhen(query -> query.contains(iri("p")) && query.contains("?class"));
+        // the class queries of p fail, also the class queries of its instances (the instance based check)
+        endpoint.failWhen(query -> query.contains("?class") && (query.contains(iri("p")) || isInstanceQuery(query)));
         endpoint.failWhen(query -> query.contains("GROUP BY ?property") && query.contains(iri("A")) && !isInstanceQuery(query));
 
         Schema schema = run("small-class", request());
@@ -207,13 +211,13 @@ class SchemaExtractorSingleInstanceQueriesTest {
         return SchemaExtractorQueries.valueOf(queryName).getSparqlQuery().replaceFirst("WHERE \\{", "WHERE { FILTER(\"" + marker + "\" != \"\") ");
     }
 
-    // an instance check query: a batch with a VALUES ?x clause, or a single instance query - the only grouped query without ?x
+    // an instance check query: a batch with a VALUES ?x clause, or a single instance query - the only class or grouped query without ?x
     private static boolean isInstanceQuery(String query) {
         return query.contains("VALUES ?x") || isSingleInstanceQuery(query);
     }
 
     private static boolean isSingleInstanceQuery(String query) {
-        return (query.contains("GROUP BY ?class") || query.contains("GROUP BY ?property")) && !query.contains("?x");
+        return (query.contains("?class") || query.contains("GROUP BY ?property")) && !query.contains("?x");
     }
 
     private static boolean isInstanceType(SchemaExtractorMessage message) {
@@ -272,7 +276,7 @@ class SchemaExtractorSingleInstanceQueriesTest {
                     }
                 }
                 queryLines.add("Q " + (isSingleInstanceQuery(query) ? "single" : "batch") + (query.contains("DISTINCT") ? " distinct " : " ")
-                        + (query.contains("GROUP BY ?class") ? "classes" : "properties") + " " + instances);
+                        + (query.contains("?class") ? "classes" : "properties") + " " + instances);
             }
         }
         queryLines.stream().sorted().distinct().forEach(lines::add);

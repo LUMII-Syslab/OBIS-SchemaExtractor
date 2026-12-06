@@ -78,7 +78,7 @@ class SchemaExtractorClassPropertyChecksTest {
         Schema schema = extract(request());
 
         assertThat(messages(schema, NOTE, "country")).extracting(SchemaExtractorMessage::getQueryName)
-                .contains("FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE", "FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES");
+                .contains("FIND_CLASSES_FOR_SINGLE_INSTANCE", "FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES");
     }
 
     @Test
@@ -135,7 +135,8 @@ class SchemaExtractorClassPropertyChecksTest {
 
     @Test
     void failedPropertyQueriesAreCompletedByClassBasedCheckWithResidualProperties() {
-        endpoint.failWhen(query -> query.contains(iri("p")) && query.contains("?class"));
+        // the class queries of p fail, also the class queries of its instances (the instance based check)
+        endpoint.failWhen(query -> query.contains("?class") && (query.contains(iri("p")) || isInstanceQuery(query)));
 
         Schema schema = extract(request());
 
@@ -152,7 +153,7 @@ class SchemaExtractorClassPropertyChecksTest {
     @ParameterizedTest
     @EnumSource(value = SchemaExtractorRequestDto.FineTuneTripleCountsMode.class, names = {"None", "CPRels"})
     void failedClassQueryWithFailedInstanceGivesPartialCountsRecountedOnRequest(SchemaExtractorRequestDto.FineTuneTripleCountsMode fineTune) {
-        endpoint.failWhen(query -> query.contains(iri("p")) && query.contains("?class"));
+        endpoint.failWhen(query -> query.contains("?class") && (query.contains(iri("p")) || isInstanceQuery(query)));
         endpoint.failWhen(query -> query.contains("GROUP BY ?property") && query.contains(iri("A")) && !isInstanceQuery(query));
         endpoint.failWhen(query -> query.contains("GROUP BY ?property") && isInstanceQuery(query) && query.contains(iri("a2")));
         SchemaExtractorRequestDto request = request();
@@ -268,9 +269,9 @@ class SchemaExtractorClassPropertyChecksTest {
 
         assertLinkedClass(property(schema, "m").getTargetClasses(), "B", 1L, null);
         assertThat(property(schema, "m").getTargetClassesOK()).isEqualTo(7);
-        List<String> instanceQueries = endpoint.getExecutedQueries().stream()
-                .filter(query -> isInstanceQuery(query) && query.contains("?y " + iri("m") + " ")).toList();
-        assertThat(instanceQueries).isNotEmpty().allMatch(query -> query.contains("?y " + iri("m") + " " + iri("b1")));
+        // only b1 is checked (its classes; its triple count is known from the object list), the literal object is not an instance
+        List<String> instanceQueries = endpoint.getExecutedQueries().stream().filter(query -> isInstanceQuery(query) && query.contains("?class")).toList();
+        assertThat(instanceQueries).anyMatch(query -> query.contains(iri("b1"))).noneMatch(query -> query.contains("\"lit\""));
     }
 
     @Test
@@ -361,8 +362,9 @@ class SchemaExtractorClassPropertyChecksTest {
 
     // an instance check query: a batch with a VALUES ?x clause, or a single instance query - the only grouped
     // query without ?x
+    // VALUES ?x, or a single instance query (no ?x): the classes of an instance or its properties
     private static boolean isInstanceQuery(String query) {
-        return query.contains("VALUES ?x") || ((query.contains("GROUP BY ?class") || query.contains("GROUP BY ?property")) && !query.contains("?x"));
+        return query.contains("VALUES ?x") || ((query.contains("?class") || query.contains("GROUP BY ?property")) && !query.contains("?x"));
     }
 
     private static String iri(String localName) {
