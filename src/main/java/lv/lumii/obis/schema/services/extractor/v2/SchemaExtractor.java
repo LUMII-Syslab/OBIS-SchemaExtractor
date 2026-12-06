@@ -224,6 +224,9 @@ public class SchemaExtractor {
 
         schema.setClasses(classes);
 
+        // the incoming triple counts of the classes, independent of the property checks
+        determineIncomingTripleCountsForClasses(schema, request);
+
         // check if for all classes distinct triple counts were found
         boolean allClassesHaveDistinctCounts = false;
         if (SchemaExtractorRequestDto.DistinctQueryMode.no.equals(request.getExactCountCalculations()) && request.getCalculateDistinctTriples()) {
@@ -280,6 +283,60 @@ public class SchemaExtractor {
             if (BooleanUtils.isNotFalse(schema.getHasBlankNodeSubjects())) {
                 determineBlankValuesForClasses(schema, request);
             }
+        }
+    }
+
+    // The incoming triple count of a class: the triples (of any property) with an instance of the class as the object. Per classification
+    // property one grouped query (with included classes, restricted to them; a class not in the answer has 0); if it fails (INFO),
+    // a query per class (MESSAGE if it fails too, the count stays empty)
+    private void determineIncomingTripleCountsForClasses(@Nonnull Schema schema, @Nonnull SchemaExtractorRequestDto request) {
+        Map<String, Map<String, SchemaClass>> classesByClassificationProperty = new LinkedHashMap<>();
+        for (SchemaClass clazz : schema.getClasses()) {
+            Map<String, SchemaClass> classesByName = classesByClassificationProperty.get(clazz.getClassificationProperty());
+            if (classesByName == null) {
+                classesByName = new LinkedHashMap<>();
+                classesByClassificationProperty.put(clazz.getClassificationProperty(), classesByName);
+            }
+            classesByName.put(clazz.getFullName(), clazz);
+        }
+        for (Map.Entry<String, Map<String, SchemaClass>> entry : classesByClassificationProperty.entrySet()) {
+            Map<String, SchemaClass> classesByName = entry.getValue();
+            String classValuesClause = StringUtils.EMPTY;
+            if (!request.getIncludedClasses().isEmpty()) {
+                StringBuilder clause = new StringBuilder("VALUES ?" + SPARQL_QUERY_BINDING_NAME_CLASS + " { ");
+                for (SchemaClass clazz : classesByName.values()) {
+                    clause.append(isTrue(clazz.getIsLiteral()) ? clazz.getFullName() : SchemaUtil.addAngleBracketsToString(clazz.getFullName())).append(" ");
+                }
+                classValuesClause = clause.append("} ").toString();
+            }
+            SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(COUNT_INCOMING_TRIPLES_FOR_CLASSES.name()), COUNT_INCOMING_TRIPLES_FOR_CLASSES)
+                    .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, entry.getKey())
+                    .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_VALUES, classValuesClause);
+            Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_CLASS, classesByName.keySet(), true);
+            if (counts != null) {
+                for (SchemaClass clazz : classesByName.values()) {
+                    clazz.setIncomingTripleCount(counts.getOrDefault(clazz.getFullName(), 0L));
+                }
+                continue;
+            }
+            addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.COUNT, null, null, queryBuilder);
+            for (SchemaClass clazz : classesByName.values()) {
+                determineIncomingTripleCountForClass(schema, request, clazz);
+            }
+        }
+    }
+
+    private void determineIncomingTripleCountForClass(@Nonnull Schema schema, @Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaClass clazz) {
+        SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(COUNT_INCOMING_TRIPLES_FOR_CLASS.name()), COUNT_INCOMING_TRIPLES_FOR_CLASS)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, clazz.getClassificationProperty())
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_FULL, clazz.getFullName(), clazz.getIsLiteral());
+        QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+        Long count = !queryResponse.hasErrors() && queryResponse.getResults().size() == 1
+                ? parseCount(queryResponse.getResults().get(0).getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT)) : null;
+        if (count != null) {
+            clazz.setIncomingTripleCount(count);
+        } else {
+            addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.COUNT, clazz.getFullName(), null, queryBuilder);
         }
     }
 
@@ -567,9 +624,6 @@ public class SchemaExtractor {
 
         // fill properties with additional data
         enrichProperties(properties, schema, graphOfClasses, request);
-
-        // update classes with incoming triple count
-        updateClassesWithIncomingTripleCount(properties, schema);
 
         // fill schema object with attributes and roles
         formatProperties(properties, schema);
@@ -5240,24 +5294,6 @@ public class SchemaExtractor {
         values.forEach(value -> valuesClause.append("<").append(value).append(">").append(" "));
         valuesClause.append("} ");
         return valuesClause.toString();
-    }
-
-    protected void updateClassesWithIncomingTripleCount(@Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties, @Nonnull Schema schema) {
-        Map<String, Long> targetClassTripleCounts = new HashMap<>();
-        properties.values().forEach(property -> {
-            property.getTargetClasses().forEach(targetClass -> {
-                Long targetClassTripleCount = 0L;
-                if (targetClassTripleCounts.containsKey(targetClass.getClassName())) {
-                    targetClassTripleCount = targetClassTripleCounts.get(targetClass.getClassName());
-                }
-                targetClassTripleCounts.put(targetClass.getClassName(), targetClassTripleCount + (targetClass.getTripleCount() != null ? targetClass.getTripleCount() : 0L));
-            });
-        });
-        schema.getClasses().forEach(clazz -> {
-            if (targetClassTripleCounts.containsKey(clazz.getFullName())) {
-                clazz.setIncomingTripleCount(targetClassTripleCounts.get(clazz.getFullName()));
-            }
-        });
     }
 
     protected void formatProperties(@Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties, @Nonnull Schema schema) {
