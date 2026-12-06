@@ -195,29 +195,36 @@ class SchemaExtractorMessageModelTest {
         assertThat(messages(schema, count)).isNotEmpty().allMatch(message -> message.getMessageLevel() == (distinct ? NOTE : WARNING));
     }
 
+    // the property discovery from classes, where every outgoing property query of a class fails (with and without counts, also with LIMITs)
     @Test
     void failedPropertySlicesAreReported() {
         SchemaExtractorRequestDto request = request(SchemaExtractorRequestDto.DistinctQueryMode.no);
-        fail(request, List.of(FIND_PROPERTIES_WITH_TRIPLE_COUNT, FIND_PROPERTIES, FIND_PROPERTIES_FOR_CLASS, FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT));
+        fail(request, List.of(FIND_PROPERTIES_WITH_TRIPLE_COUNT, FIND_PROPERTIES, FIND_PROPERTIES_FOR_CLASS, FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT,
+                FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS, FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_WITH_LIMITS));
 
         Schema schema = run("property-discovery-slices", request);
 
-        assertThat(messages(schema, FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT)).isNotEmpty().allMatch(message -> message.getMessageLevel() == WARNING);
+        assertThat(messages(schema, FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT)).isNotEmpty().allMatch(message -> message.getMessageLevel() == WARNING)
+                .extracting(SchemaExtractorMessage::getMessage).containsOnly("Outgoing properties for the class could not be determined.");
     }
 
-    // the property discovery from classes, where the incoming property query of a class fails (and its limited backups, if limitsFail)
+    // the property discovery from classes, where the incoming property queries of a class fail (the query without counts also with LIMITs, if limitsFail)
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void failedIncomingPropertyDiscoveryIsReported(boolean limitsFail) {
         SchemaExtractorRequestDto request = request(SchemaExtractorRequestDto.DistinctQueryMode.no);
-        fail(request, limitsFail ? List.of(FIND_PROPERTIES_WITH_TRIPLE_COUNT, FIND_PROPERTIES, FIND_INCOMING_PROPERTIES_FOR_CLASS, FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT)
-                : List.of(FIND_PROPERTIES_WITH_TRIPLE_COUNT, FIND_PROPERTIES, FIND_INCOMING_PROPERTIES_FOR_CLASS));
+        List<SchemaExtractorQueries> failing = new ArrayList<>(List.of(FIND_PROPERTIES_WITH_TRIPLE_COUNT, FIND_PROPERTIES, FIND_INCOMING_PROPERTIES_FOR_CLASS,
+                FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS, FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_WITH_LIMITS));
+        if (limitsFail) {
+            failing.add(FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT);
+        }
+        fail(request, failing);
 
         Schema schema = run("property-discovery-incoming-" + (limitsFail ? "fails" : "limited"), request);
 
         // one message for every class
         assertThat(messages(schema, limitsFail ? FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT : FIND_INCOMING_PROPERTIES_FOR_CLASS)).isNotEmpty()
-                .allMatch(message -> message.getMessageLevel() == (limitsFail ? MESSAGE : NOTE)).extracting(SchemaExtractorMessage::getEntity).doesNotHaveDuplicates();
+                .allMatch(message -> message.getMessageLevel() == MESSAGE).extracting(SchemaExtractorMessage::getEntity).doesNotHaveDuplicates();
     }
 
     @Test

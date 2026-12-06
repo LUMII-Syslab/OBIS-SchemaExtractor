@@ -26,13 +26,15 @@ import java.util.regex.Pattern;
 
 import static lv.lumii.obis.schema.services.extractor.dto.SchemaExtractorMessage.MessageLevel.MESSAGE;
 import static lv.lumii.obis.schema.services.extractor.dto.SchemaExtractorMessage.MessageLevel.NOTE;
+import static lv.lumii.obis.schema.services.extractor.dto.SchemaExtractorMessage.MessageLevel.WARNING;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
 /**
  * Property discovery from classes against an in-memory SPARQL endpoint: when the property list queries fail, the
- * properties are read class by class, outgoing (FIND_PROPERTIES_FOR_CLASS, with limited slices as backups) and incoming
- * (FIND_INCOMING_PROPERTIES_FOR_CLASS, with the sample limits 1M .. 1K on the class instances as backups).
+ * properties are read class by class, outgoing and incoming: for the full class, then (after a failure) with the LIMITs
+ * 1000000 .. 1000 on the class instances; at each of them the class based check query with counts first, then the query
+ * without counts (FIND_PROPERTIES_FOR_CLASS / FIND_INCOMING_PROPERTIES_FOR_CLASS, with _WITH_LIMIT).
  * Data: A (a1, a2) and B (b1); u1 without a class; u1 -in-> a1, a1 -out-> "x", b1 -bout-> "y", a1 -link-> b1.
  * So "in" is found only as an incoming property of A, and "out" / "bout" only from one class each.
  * With -Ddiscovery.dump.dir=folder every scenario writes its properties and messages to a file, so that two builds can be compared.
@@ -65,7 +67,8 @@ class SchemaExtractorPropertyDiscoveryTest {
         assertThat(endpoint.getExecutedQueries()).noneMatch(SchemaExtractorPropertyDiscoveryTest::isIncomingQuery);
     }
 
-    // the property list queries fail: the classes give the outgoing and the incoming properties; "in" has no subject with a class
+    // the property list queries fail: the classes give the outgoing and the incoming properties ("in" has no subject with a class);
+    // the queries with counts work, so the queries without counts are not used
     @Test
     void propertiesIncomingIntoClassesAreFound() {
         SchemaExtractorRequestDto request = request();
@@ -74,23 +77,46 @@ class SchemaExtractorPropertyDiscoveryTest {
         Schema schema = run("from-classes", request);
 
         assertThat(propertyNames(schema)).containsExactlyInAnyOrderElementsOf(ALL);
-        assertThat(incomingQueryLimits(NS + "A")).containsExactly("-");
-        assertThat(incomingQueryLimits(NS + "B")).containsExactly("-");
-        assertThat(incomingMessages(schema)).isEmpty();
+        assertThat(incomingQueries(NS + "A")).containsExactly("count -");
+        assertThat(outgoingQueries(NS + "A")).containsExactly("count -");
+        assertThat(discoveryMessages(schema)).isEmpty();
     }
 
-    // the outgoing class queries fail too: the limited slices of every class are kept ("out" from A, "bout" from B)
+    // the outgoing queries with counts and the full outgoing query without counts fail: the LIMIT 1000000 queries without counts of every class
+    // are kept ("out" from A, "bout" from B), with a MESSAGE per class naming the failed full query
     @Test
     void propertiesFromTheSlicesOfAllClassesAreKept() {
         SchemaExtractorRequestDto request = request();
-        fail(request, SchemaExtractorQueries.FIND_PROPERTIES_WITH_TRIPLE_COUNT, SchemaExtractorQueries.FIND_PROPERTIES, SchemaExtractorQueries.FIND_PROPERTIES_FOR_CLASS);
+        fail(request, SchemaExtractorQueries.FIND_PROPERTIES_WITH_TRIPLE_COUNT, SchemaExtractorQueries.FIND_PROPERTIES);
+        endpoint.failWhen(query -> isOutgoingQuery(query) && (isCounted(query) || limit(query) == null));
 
         Schema schema = run("from-class-slices", request);
 
         assertThat(propertyNames(schema)).containsExactlyInAnyOrderElementsOf(ALL);
+        assertThat(outgoingQueries(NS + "A")).containsExactly("count -", "names -", "count 1000000", "names 1000000");
+        assertThat(discoveryMessages(schema)).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getEntity,
+                        SchemaExtractorMessage::getQueryName, message -> limit(message.getQuery()), SchemaExtractorMessage::getMessage)
+                .containsExactlyInAnyOrder(
+                        tuple(MESSAGE, NS + "A", "FIND_PROPERTIES_FOR_CLASS", null, "Outgoing properties for the class were checked using a limited sample (LIMIT 1000000)."),
+                        tuple(MESSAGE, NS + "B", "FIND_PROPERTIES_FOR_CLASS", null, "Outgoing properties for the class were checked using a limited sample (LIMIT 1000000)."));
     }
 
-    // the incoming query without a limit fails: LIMIT 1000000 works; the NOTE names the failed full query
+    // the queries with counts fail: the queries without counts of the same scope are used, without a message
+    @Test
+    void queriesWithoutCountsAreUsedIfTheCountedOnesFail() {
+        SchemaExtractorRequestDto request = request();
+        fail(request, SchemaExtractorQueries.FIND_PROPERTIES_WITH_TRIPLE_COUNT, SchemaExtractorQueries.FIND_PROPERTIES,
+                SchemaExtractorQueries.FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS, SchemaExtractorQueries.FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS);
+
+        Schema schema = run("without-counts", request);
+
+        assertThat(propertyNames(schema)).containsExactlyInAnyOrderElementsOf(ALL);
+        assertThat(incomingQueries(NS + "A")).containsExactly("count -", "names -");
+        assertThat(outgoingQueries(NS + "A")).containsExactly("count -", "names -");
+        assertThat(discoveryMessages(schema)).isEmpty();
+    }
+
+    // both incoming queries of the full class fail: the query with counts and LIMIT 1000000 works; a success with counts gives no message
     @Test
     void failedIncomingQueryIsRepeatedWithALimit() {
         SchemaExtractorRequestDto request = request();
@@ -100,30 +126,45 @@ class SchemaExtractorPropertyDiscoveryTest {
         Schema schema = run("incoming-full-fails", request);
 
         assertThat(propertyNames(schema)).containsExactlyInAnyOrderElementsOf(ALL);
-        assertThat(incomingQueryLimits(NS + "A")).containsExactly("-", "1000000");
-        assertThat(incomingMessages(schema)).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getEntity,
-                        SchemaExtractorMessage::getQueryName, message -> limit(message.getQuery()), SchemaExtractorMessage::getMessage)
-                .containsExactlyInAnyOrder(
-                        tuple(NOTE, NS + "A", "FIND_INCOMING_PROPERTIES_FOR_CLASS", null, "Incoming properties for the class were checked using a limited sample (LIMIT 1000000)."),
-                        tuple(NOTE, NS + "B", "FIND_INCOMING_PROPERTIES_FOR_CLASS", null, "Incoming properties for the class were checked using a limited sample (LIMIT 1000000)."));
+        assertThat(incomingQueries(NS + "A")).containsExactly("count -", "names -", "count 1000000");
+        assertThat(discoveryMessages(schema)).isEmpty();
     }
 
-    // the limits above 1000 fail too: the NOTE names the smallest failed query (LIMIT 10000) and the text the working limit
+    // the incoming queries with counts fail too: the query without counts and LIMIT 1000000 works; the MESSAGE names the failed full query
     @Test
-    void noteNamesTheSmallestFailedIncomingQuery() {
+    void limitedQueryWithoutCountsIsAMessage() {
         SchemaExtractorRequestDto request = request();
         fail(request, SchemaExtractorQueries.FIND_PROPERTIES_WITH_TRIPLE_COUNT, SchemaExtractorQueries.FIND_PROPERTIES);
-        endpoint.failWhen(query -> isIncomingQuery(query) && (limit(query) == null || Long.parseLong(limit(query)) > 1000));
+        endpoint.failWhen(query -> isIncomingQuery(query) && (isCounted(query) || limit(query) == null));
+
+        Schema schema = run("incoming-limited", request);
+
+        assertThat(propertyNames(schema)).containsExactlyInAnyOrderElementsOf(ALL);
+        assertThat(incomingQueries(NS + "A")).containsExactly("count -", "names -", "count 1000000", "names 1000000");
+        assertThat(discoveryMessages(schema)).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getEntity,
+                        SchemaExtractorMessage::getQueryName, message -> limit(message.getQuery()), SchemaExtractorMessage::getMessage)
+                .containsExactlyInAnyOrder(
+                        tuple(MESSAGE, NS + "A", "FIND_INCOMING_PROPERTIES_FOR_CLASS", null, "Incoming properties for the class were checked using a limited sample (LIMIT 1000000)."),
+                        tuple(MESSAGE, NS + "B", "FIND_INCOMING_PROPERTIES_FOR_CLASS", null, "Incoming properties for the class were checked using a limited sample (LIMIT 1000000)."));
+    }
+
+    // the limits above 1000 fail too: the MESSAGE names the smallest failed query (LIMIT 3000) and the text the working limit
+    @Test
+    void messageNamesTheSmallestFailedIncomingQuery() {
+        SchemaExtractorRequestDto request = request();
+        fail(request, SchemaExtractorQueries.FIND_PROPERTIES_WITH_TRIPLE_COUNT, SchemaExtractorQueries.FIND_PROPERTIES);
+        endpoint.failWhen(query -> isIncomingQuery(query) && (isCounted(query) || limit(query) == null || Long.parseLong(limit(query)) > 1000));
 
         Schema schema = run("incoming-limits-fail", request);
 
         assertThat(propertyNames(schema)).containsExactlyInAnyOrderElementsOf(ALL);
-        assertThat(incomingQueryLimits(NS + "A")).containsExactly("-", "1000000", "100000", "10000", "1000");
-        assertThat(incomingMessages(schema)).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getEntity,
+        assertThat(incomingQueries(NS + "A")).filteredOn(query -> query.startsWith("names")).containsExactly(
+                "names -", "names 1000000", "names 100000", "names 10000", "names 3000", "names 1000");
+        assertThat(discoveryMessages(schema)).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getEntity,
                         SchemaExtractorMessage::getQueryName, message -> limit(message.getQuery()), SchemaExtractorMessage::getMessage)
                 .containsExactlyInAnyOrder(
-                        tuple(NOTE, NS + "A", "FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT", "10000", "Incoming properties for the class were checked using a limited sample (LIMIT 1000)."),
-                        tuple(NOTE, NS + "B", "FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT", "10000", "Incoming properties for the class were checked using a limited sample (LIMIT 1000)."));
+                        tuple(MESSAGE, NS + "A", "FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT", "3000", "Incoming properties for the class were checked using a limited sample (LIMIT 1000)."),
+                        tuple(MESSAGE, NS + "B", "FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT", "3000", "Incoming properties for the class were checked using a limited sample (LIMIT 1000)."));
     }
 
     // every incoming query fails: a MESSAGE names the LIMIT 1000 query; "in" is not found, the outgoing properties are
@@ -136,12 +177,47 @@ class SchemaExtractorPropertyDiscoveryTest {
         Schema schema = run("incoming-fails", request);
 
         assertThat(propertyNames(schema)).containsExactlyInAnyOrder(RDF.type.getURI(), NS + "out", NS + "bout", NS + "link");
-        assertThat(incomingMessages(schema)).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getEntity,
+        assertThat(discoveryMessages(schema)).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getEntity,
                         SchemaExtractorMessage::getQueryName, message -> limit(message.getQuery()), SchemaExtractorMessage::getMessage)
                 .containsExactlyInAnyOrder(
                         tuple(MESSAGE, NS + "A", "FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT", "1000", "Incoming properties for the class could not be determined."),
                         tuple(MESSAGE, NS + "B", "FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT", "1000", "Incoming properties for the class could not be determined."));
         assertThat(schema.getHasMessages()).isTrue();
+    }
+
+    // every outgoing query fails: a WARNING names the LIMIT 1000 query; only the incoming properties are found
+    @Test
+    void failedOutgoingDiscoveryIsAWarning() {
+        SchemaExtractorRequestDto request = request();
+        fail(request, SchemaExtractorQueries.FIND_PROPERTIES_WITH_TRIPLE_COUNT, SchemaExtractorQueries.FIND_PROPERTIES);
+        endpoint.failWhen(SchemaExtractorPropertyDiscoveryTest::isOutgoingQuery);
+
+        Schema schema = run("outgoing-fails", request);
+
+        assertThat(propertyNames(schema)).containsExactlyInAnyOrder(NS + "in", NS + "link");
+        assertThat(outgoingQueries(NS + "A")).containsExactly("count -", "names -", "count 1000000", "names 1000000", "count 100000", "names 100000",
+                "count 10000", "names 10000", "count 3000", "names 3000", "count 1000", "names 1000");
+        assertThat(discoveryMessages(schema)).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getEntity,
+                        SchemaExtractorMessage::getQueryName, message -> limit(message.getQuery()), SchemaExtractorMessage::getMessage)
+                .containsExactlyInAnyOrder(
+                        tuple(WARNING, NS + "A", "FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT", "1000", "Outgoing properties for the class could not be determined."),
+                        tuple(WARNING, NS + "B", "FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT", "1000", "Outgoing properties for the class could not be determined."));
+    }
+
+    // the incoming query of B answers with an empty result: a NOTE names it; "link" is found as an outgoing property of A
+    @Test
+    void emptyIncomingAnswerIsANote() {
+        SchemaExtractorRequestDto request = request();
+        fail(request, SchemaExtractorQueries.FIND_PROPERTIES_WITH_TRIPLE_COUNT, SchemaExtractorQueries.FIND_PROPERTIES);
+        endpoint.respondWhen(query -> isIncomingQuery(query) && isCounted(query) && query.contains("<" + NS + "B>"),
+                "{ \"head\": { \"vars\": [ \"property\", \"instances\" ] }, \"results\": { \"bindings\": [ ] } }");
+
+        Schema schema = run("incoming-empty", request);
+
+        assertThat(propertyNames(schema)).containsExactlyInAnyOrderElementsOf(ALL);
+        assertThat(discoveryMessages(schema)).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getEntity,
+                        SchemaExtractorMessage::getQueryName, SchemaExtractorMessage::getMessage)
+                .containsExactly(tuple(NOTE, NS + "B", "FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS", "Empty results found. Context: property retrieval via classes"));
     }
 
     private Schema run(String scenario, SchemaExtractorRequestDto request) {
@@ -166,23 +242,42 @@ class SchemaExtractorPropertyDiscoveryTest {
         return query.contains("?y <" + RDF.type.getURI() + ">") && query.contains("?x ?property ?y");
     }
 
+    // an outgoing property query of a class binds the class to ?x
+    private static boolean isOutgoingQuery(String query) {
+        return query.contains("?x <" + RDF.type.getURI() + "> <") && query.contains("?x ?property ?y");
+    }
+
+    private static boolean isCounted(String query) {
+        return query.contains("COUNT(");
+    }
+
     private static String limit(String query) {
         Matcher matcher = query == null ? null : LIMIT.matcher(query);
         return matcher != null && matcher.find() ? matcher.group(1) : null;
     }
 
-    // the limits of the incoming property queries of a class, in order, each once ("-" without a limit)
-    private List<String> incomingQueryLimits(String className) {
-        return endpoint.getExecutedQueries().stream().filter(query -> isIncomingQuery(query) && query.contains("<" + className + ">"))
-                .map(query -> limit(query) == null ? "-" : limit(query)).distinct().toList();
+    // the incoming (outgoing) property queries of a class, in order, each once: "count" or "names" (without counts) and the limit ("-" without a limit)
+    private List<String> incomingQueries(String className) {
+        return classQueries(className, true);
+    }
+
+    private List<String> outgoingQueries(String className) {
+        return classQueries(className, false);
+    }
+
+    private List<String> classQueries(String className, boolean incoming) {
+        return endpoint.getExecutedQueries().stream().filter(query -> (incoming ? isIncomingQuery(query) : isOutgoingQuery(query)) && query.contains("<" + className + ">"))
+                .map(query -> (isCounted(query) ? "count " : "names ") + (limit(query) == null ? "-" : limit(query))).distinct().toList();
     }
 
     private static List<String> propertyNames(Schema schema) {
         return schema.getProperties().stream().map(SchemaProperty::getFullName).toList();
     }
 
-    private static List<SchemaExtractorMessage> incomingMessages(Schema schema) {
-        return schema.getMessages().stream().filter(message -> message.getQueryName() != null && message.getQueryName().startsWith("FIND_INCOMING_PROPERTIES")).toList();
+    // the messages of the property discovery from classes
+    private static List<SchemaExtractorMessage> discoveryMessages(Schema schema) {
+        return schema.getMessages().stream().filter(message -> message.getQueryName() != null && message.getQueryName().matches(
+                "FIND_(INCOMING_PROPERTIES_FOR_CLASS|PROPERTIES_FOR_CLASS|INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS|OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS).*")).toList();
     }
 
     private SchemaExtractorRequestDto request() {

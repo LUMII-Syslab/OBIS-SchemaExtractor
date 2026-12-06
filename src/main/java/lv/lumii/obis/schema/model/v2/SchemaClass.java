@@ -48,6 +48,17 @@ public class SchemaClass extends SchemaElement {
     @JsonIgnore
     private Map<String, TripleCount> incomingProperties;
 
+    // the property counts found by the property discovery from classes (when the property list queries fail) and the LIMIT of that query
+    // (null - the full class); reused by the class based check of the same scope, then released
+    @JsonIgnore
+    private Map<String, Long> outgoingPropertyDiscoveryCounts;
+    @JsonIgnore
+    private Long outgoingPropertyDiscoveryLimit;
+    @JsonIgnore
+    private Map<String, Long> incomingPropertyDiscoveryCounts;
+    @JsonIgnore
+    private Long incomingPropertyDiscoveryLimit;
+
     @JsonProperty("InstanceNamespaces")
     private List<InstanceNamespace> instanceNamespaces;
 

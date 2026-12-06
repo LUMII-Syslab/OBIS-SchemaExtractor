@@ -71,6 +71,9 @@ public class SchemaExtractor {
     private static final int COUNTS_NONE = 0;
 
     private static final List<Long> classPropertyLimits = List.of(1000L, 3000L, 10000L, 100000L, 1000000L, 10000000L);
+    // the LIMITs on the class instances in the property discovery from classes, tried after a failed query of the full class;
+    // they are class based check LIMITs too (classPropertyLimits), so that their counts can be reused there
+    private static final List<Long> classPropertyDiscoveryLimits = List.of(1000000L, 100000L, 10000L, 3000L, 1000L);
     // properties and classes with at most this many distinct subjects/objects/instances are checked by their instances, if other checks fail
     private static final int SMALL_ENTITY_SIZE = 1000;
     // a query failing in every attempt after a longer run is taken as a sign that the checked assertion holds
@@ -688,74 +691,84 @@ public class SchemaExtractor {
         }
     }
 
+    // The outgoing and the incoming properties of every class (the subjects of an incoming property can be without a class)
     @Nonnull
     protected Set<String> readPropertiesForClasses(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema) {
         Set<String> properties = new HashSet<>();
 
         for (SchemaClass clazz : schema.getClasses()) {
-            SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(FIND_PROPERTIES_FOR_CLASS.name()), FIND_PROPERTIES_FOR_CLASS)
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, clazz.getFullName(), clazz.getIsLiteral())
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, clazz.getClassificationProperty());
-            QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-
-            if (queryResponse.hasErrors() || queryResponse.getResults().isEmpty()) {
-                addExtractionMessage(schema, WARNING, SchemaExtractorMessage.FunctionalityType.STRUCT,
-                        clazz.getFullName(), null, queryBuilder,
-                        "Backup check for properties via classes failed at a class.");
-                for (Long limit : sampleLimits) {
-                    queryBuilder = new SparqlQueryBuilder(request.getQueries().get(FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT.name()), FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT)
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, clazz.getFullName(), clazz.getIsLiteral())
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, clazz.getClassificationProperty())
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
-                    queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-                    if (queryResponse.hasErrors() || queryResponse.getResults().isEmpty()) {
-                        addExtractionMessage(schema, WARNING, SchemaExtractorMessage.FunctionalityType.STRUCT,
-                                clazz.getFullName(), null, queryBuilder,
-                                "Backup check for properties via classes failed at a slice for class.");
-                        continue;
-                    }
-                    properties.addAll(addPropertyNames(queryResponse.getResults(), request, schema));
-                    break;
-                }
-            } else {
-                properties.addAll(addPropertyNames(queryResponse.getResults(), request, schema));
-            }
-            properties.addAll(readIncomingPropertiesForClass(request, schema, clazz));
+            properties.addAll(readPropertiesForClass(request, schema, clazz, LinkedClassType.SOURCE));
+            properties.addAll(readPropertiesForClass(request, schema, clazz, LinkedClassType.TARGET));
         }
 
         return properties;
     }
 
-    // The properties incoming into a class (their subjects can be without a class). A failed query is repeated with the sample limits on the class
-    // instances until one succeeds: then a NOTE names the smallest failed query; if none succeeds, a MESSAGE names it and no property is found
+    /*
+     * The outgoing (SOURCE) or incoming (TARGET) properties of a class. The full class is tried first, then (after a failure) the class instances
+     * with LIMIT 1000000 .. 1000. At each of them the class based check query with triple counts (without VALUES) is tried first; its counts are kept
+     * in the class for the class based check of the same scope (reusePropertyDiscoveryCounts). If it fails, the query without counts is used.
+     * Messages: if no query succeeds, a WARNING (outgoing) / MESSAGE (incoming) with the smallest failed query; an empty answer gives a MESSAGE
+     * (outgoing) / NOTE (incoming); a success of the query without counts after a failed scope gives a MESSAGE with the smallest failed query.
+     */
     @Nonnull
-    private Set<String> readIncomingPropertiesForClass(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema, @Nonnull SchemaClass clazz) {
-        SparqlQueryBuilder failedQueryBuilder = incomingPropertyDiscoveryQuery(request, clazz, null);
-        QueryResponse queryResponse = sparqlEndpointProcessor.read(request, failedQueryBuilder);
-        if (!queryResponse.hasErrors()) {
+    private Set<String> readPropertiesForClass(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema, @Nonnull SchemaClass clazz,
+                                               @Nonnull LinkedClassType direction) {
+        String side = direction == LinkedClassType.SOURCE ? "Outgoing" : "Incoming";
+        List<Long> scopes = new ArrayList<>();
+        scopes.add(null);
+        scopes.addAll(classPropertyDiscoveryLimits);
+        SparqlQueryBuilder failedQueryBuilder = null;
+        for (Long limit : scopes) {
+            SparqlQueryBuilder queryBuilder = buildClassPropertiesQuery(selectClassPropertiesQuery(request, direction, limit != null), clazz, StringUtils.EMPTY, request);
+            if (limit != null) {
+                queryBuilder.withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
+            }
+            QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+            // every valid property not in an excluded namespace
+            Map<String, Long> counts = readGroupedCounts(queryResponse, SPARQL_QUERY_BINDING_NAME_PROPERTY, Collections.emptySet(), Collections.emptySet(), request, true);
+            if (counts == null) {
+                queryBuilder = classPropertyDiscoveryQuery(request, clazz, limit, direction);
+                queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+                if (queryResponse.hasErrors()) {
+                    failedQueryBuilder = queryBuilder;
+                    continue;
+                }
+            } else {
+                setPropertyDiscoveryCounts(clazz, direction, counts, limit);
+            }
+            if (queryResponse.getResults().isEmpty()) {
+                addExtractionMessage(schema, direction == LinkedClassType.SOURCE ? MESSAGE : NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT,
+                        clazz.getFullName(), null, queryBuilder, "Empty results found. Context: property retrieval via classes");
+                return new HashSet<>();
+            }
+            if (counts != null) {
+                return new HashSet<>(counts.keySet());
+            }
+            if (failedQueryBuilder != null) {
+                addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT, clazz.getFullName(), null, failedQueryBuilder,
+                        side + " properties for the class were checked using a limited sample (LIMIT " + limit + ").");
+            }
             return addPropertyNames(queryResponse.getResults(), request, schema);
         }
-        for (Long limit : sampleLimits) {
-            SparqlQueryBuilder queryBuilder = incomingPropertyDiscoveryQuery(request, clazz, limit);
-            queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-            if (!queryResponse.hasErrors()) {
-                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT,
-                        clazz.getFullName(), null, failedQueryBuilder,
-                        "Incoming properties for the class were checked using a limited sample (LIMIT " + limit + ").");
-                return addPropertyNames(queryResponse.getResults(), request, schema);
-            }
-            failedQueryBuilder = queryBuilder;
-        }
-        addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT,
-                clazz.getFullName(), null, failedQueryBuilder, "Incoming properties for the class could not be determined.");
+        addExtractionMessage(schema, direction == LinkedClassType.SOURCE ? WARNING : MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT,
+                clazz.getFullName(), null, failedQueryBuilder, side + " properties for the class could not be determined.");
         return new HashSet<>();
     }
 
+    // The query without counts in the property discovery from classes
     @Nonnull
-    private SparqlQueryBuilder incomingPropertyDiscoveryQuery(@Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaClass clazz, @Nullable Long limit) {
-        SchemaExtractorQueries query = limit == null ? FIND_INCOMING_PROPERTIES_FOR_CLASS : FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT;
+    private SparqlQueryBuilder classPropertyDiscoveryQuery(@Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaClass clazz, @Nullable Long limit,
+                                                           @Nonnull LinkedClassType direction) {
+        SchemaExtractorQueries query;
+        if (direction == LinkedClassType.SOURCE) {
+            query = limit == null ? FIND_PROPERTIES_FOR_CLASS : FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT;
+        } else {
+            query = limit == null ? FIND_INCOMING_PROPERTIES_FOR_CLASS : FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT;
+        }
         SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
-                .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL, clazz.getFullName(), clazz.getIsLiteral())
+                .withContextParam(direction == LinkedClassType.SOURCE ? SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL : SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL,
+                        clazz.getFullName(), clazz.getIsLiteral())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, clazz.getClassificationProperty());
         if (limit != null) {
             queryBuilder.withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
@@ -1572,6 +1585,7 @@ public class SchemaExtractor {
 
         // 1) property based check
         directClassCheckForProperties(schema, properties, classesByClassification, classBlankInstances, reportedProperties, emptyClassQueries, request, direction);
+        restrictPropertyDiscoveryCounts(properties, classes, direction);
         Map<SchemaClass, Integer> classFailures = new HashMap<>();
         Map<String, Integer> propertyFailures = new HashMap<>();
         Map<SchemaClass, Integer> classSkippedPairChecks = new HashMap<>();
@@ -1792,21 +1806,26 @@ public class SchemaExtractor {
                                            @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
         logClassPropertyProcedure(request, direction == LinkedClassType.SOURCE ? "checkOutgoingPropertiesForClass" : "checkIncomingPropertiesForClass", clazz.getFullName());
 
-        // a) the full check with triple counts
-        SparqlQueryBuilder queryBuilder = buildClassPropertiesQuery(selectClassPropertiesQuery(request, direction, false), clazz, propertyValuesClause, request);
-        Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, knownPropertyNames, request, true);
+        // a) the full check with triple counts (or the counts of the property discovery from the full class)
+        Map<String, Long> counts = reusePropertyDiscoveryCounts(clazz, null, checkedProperties, knownPropertyNames, request, direction);
+        if (counts == null) {
+            SparqlQueryBuilder queryBuilder = buildClassPropertiesQuery(selectClassPropertiesQuery(request, direction, false), clazz, propertyValuesClause, request);
+            counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, knownPropertyNames, request, true);
+            if (counts == null) {
+                addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT, clazz.getFullName(), null, queryBuilder);
+            }
+        }
         if (counts != null) {
             counts.forEach((propertyName, count) -> addClassPropertyLink(clazz, propertyName, count, null, true, false, direction));
             setClassQuality(clazz, direction, QUALITY_OK);
             return;
         }
-        addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT, clazz.getFullName(), null, queryBuilder);
 
         // b) instance based check for a small class without blank node instances
         if (!isSmallEntity(getClassInstanceCount(clazz)) || !hasNoBlankInstances(schema, clazz, classBlankInstances, request)) {
             return;
         }
-        queryBuilder = buildClassInstancesQuery(FIND_CLASS_INSTANCES, clazz, null, request);
+        SparqlQueryBuilder queryBuilder = buildClassInstancesQuery(FIND_CLASS_INSTANCES, clazz, null, request);
         List<String> instances = readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
         if (instances == null) {
             addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, clazz.getFullName(), null, queryBuilder,
@@ -1853,6 +1872,7 @@ public class SchemaExtractor {
         Long classSize = getClassInstanceCount(clazz);
 
         // a) increasing LIMITs (not above the class size) until the first failed query; each link keeps the count from its latest successful query
+        // (the counts of the property discovery from classes with the same LIMIT are used instead of the query)
         Map<String, TripleCount> limitCounts = new HashMap<>();
         Long successfulLimit = null;
         SchemaExtractorMessage firstLimitFailure = null;
@@ -1860,15 +1880,18 @@ public class SchemaExtractor {
             if (classSize != null && limit > classSize) {
                 break;
             }
-            SparqlQueryBuilder queryBuilder = buildClassPropertiesQuery(selectClassPropertiesQuery(request, direction, true), clazz, propertyValuesClause, request)
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
-            Map<String, Long> counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, knownPropertyNames, request, true);
+            Map<String, Long> counts = reusePropertyDiscoveryCounts(clazz, limit, checkedProperties, knownPropertyNames, request, direction);
             if (counts == null) {
-                // only a failure of the first LIMIT query is reported
-                if (successfulLimit == null) {
-                    firstLimitFailure = addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT, clazz.getFullName(), null, queryBuilder);
+                SparqlQueryBuilder queryBuilder = buildClassPropertiesQuery(selectClassPropertiesQuery(request, direction, true), clazz, propertyValuesClause, request)
+                        .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
+                counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, knownPropertyNames, request, true);
+                if (counts == null) {
+                    // only a failure of the first LIMIT query is reported
+                    if (successfulLimit == null) {
+                        firstLimitFailure = addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT, clazz.getFullName(), null, queryBuilder);
+                    }
+                    break;
                 }
-                break;
             }
             counts.forEach((propertyName, count) -> limitCounts.put(propertyName, new TripleCount(count, limit)));
             successfulLimit = limit;
@@ -2039,10 +2062,13 @@ public class SchemaExtractor {
         return failures * 10L < total * 3L ? 1 : 0;
     }
 
-    // Copies the class-property links to the property source (target) class lists
+    // Copies the class-property links to the property source (target) class lists; the counts of the property discovery from classes are released
     protected void publishClassPropertyLinks(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties, @Nonnull List<SchemaClass> classes,
                                              @Nonnull Map<String, SchemaExtractorQueries> emptyClassQueries,
                                              @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
+        for (SchemaClass clazz : schema.getClasses()) {
+            setPropertyDiscoveryCounts(clazz, direction, null, null);
+        }
         for (SchemaClass clazz : classes) {
             getClassPropertyLinks(clazz, direction).forEach((propertyName, link) -> {
                 SchemaExtractorPropertyNodeInfo property = properties.get(propertyName);
@@ -2459,6 +2485,84 @@ public class SchemaExtractor {
     @Nonnull
     private Map<String, TripleCount> getClassPropertyLinks(@Nonnull SchemaClass clazz, @Nonnull LinkedClassType direction) {
         return direction == LinkedClassType.SOURCE ? clazz.getOutgoingProperties() : clazz.getIncomingProperties();
+    }
+
+    @Nullable
+    private Map<String, Long> getPropertyDiscoveryCounts(@Nonnull SchemaClass clazz, @Nonnull LinkedClassType direction) {
+        return direction == LinkedClassType.SOURCE ? clazz.getOutgoingPropertyDiscoveryCounts() : clazz.getIncomingPropertyDiscoveryCounts();
+    }
+
+    @Nullable
+    private Long getPropertyDiscoveryLimit(@Nonnull SchemaClass clazz, @Nonnull LinkedClassType direction) {
+        return direction == LinkedClassType.SOURCE ? clazz.getOutgoingPropertyDiscoveryLimit() : clazz.getIncomingPropertyDiscoveryLimit();
+    }
+
+    private void setPropertyDiscoveryCounts(@Nonnull SchemaClass clazz, @Nonnull LinkedClassType direction, @Nullable Map<String, Long> counts, @Nullable Long limit) {
+        if (direction == LinkedClassType.SOURCE) {
+            clazz.setOutgoingPropertyDiscoveryCounts(counts);
+            clazz.setOutgoingPropertyDiscoveryLimit(limit);
+        } else {
+            clazz.setIncomingPropertyDiscoveryCounts(counts);
+            clazz.setIncomingPropertyDiscoveryLimit(limit);
+        }
+    }
+
+    // The counts of the property discovery from classes (readPropertiesForClass) answer the class based check query of the same scope (limit; null - the
+    // full class), as it is the same query without VALUES. They are filtered as the query answer would be (the checked properties and, in the property
+    // list expansion, the new ones); an existing count that the answer would not change (a full count, or any count for a LIMIT query) is left out.
+    // For the full class they are not used if a link of a checked property without a count (or with a partial count to be recounted) is missing from them.
+    // Returns null if there are no such counts.
+    @Nullable
+    private Map<String, Long> reusePropertyDiscoveryCounts(@Nonnull SchemaClass clazz, @Nullable Long limit, @Nonnull Set<String> checkedProperties,
+                                                           @Nullable Set<String> knownPropertyNames, @Nonnull SchemaExtractorRequestDto request,
+                                                           @Nonnull LinkedClassType direction) {
+        Map<String, Long> discoveryCounts = getPropertyDiscoveryCounts(clazz, direction);
+        if (discoveryCounts == null || !Objects.equals(getPropertyDiscoveryLimit(clazz, direction), limit)) {
+            return null;
+        }
+        Map<String, TripleCount> links = getClassPropertyLinks(clazz, direction);
+        if (limit == null) {
+            boolean recountPartialCounts = request.getFineTuneTripleCounts() != SchemaExtractorRequestDto.FineTuneTripleCountsMode.None;
+            for (Map.Entry<String, TripleCount> link : links.entrySet()) {
+                boolean countMissing = link.getValue().getTripleCount() == null || (recountPartialCounts && link.getValue().isPartialCount());
+                if (checkedProperties.contains(link.getKey()) && countMissing && !discoveryCounts.containsKey(link.getKey())) {
+                    return null;
+                }
+            }
+        }
+        Map<String, Long> counts = new LinkedHashMap<>();
+        for (Map.Entry<String, Long> entry : discoveryCounts.entrySet()) {
+            String propertyName = entry.getKey();
+            if (!checkedProperties.contains(propertyName) && !isNewPropertyName(propertyName, knownPropertyNames, request)) {
+                continue;
+            }
+            TripleCount link = links.get(propertyName);
+            if (link != null && link.getTripleCount() != null && (limit != null || link.getTripleCountBase() == null)) {
+                continue;
+            }
+            counts.put(propertyName, entry.getValue());
+        }
+        return counts;
+    }
+
+    // After the property based check: the counts of the property discovery from classes do not add a class to a property whose class set is complete
+    private void restrictPropertyDiscoveryCounts(@Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties, @Nonnull List<SchemaClass> classes,
+                                                 @Nonnull LinkedClassType direction) {
+        for (SchemaClass clazz : classes) {
+            Map<String, Long> discoveryCounts = getPropertyDiscoveryCounts(clazz, direction);
+            if (discoveryCounts == null) {
+                continue;
+            }
+            Map<String, TripleCount> links = getClassPropertyLinks(clazz, direction);
+            Iterator<String> propertyNames = discoveryCounts.keySet().iterator();
+            while (propertyNames.hasNext()) {
+                String propertyName = propertyNames.next();
+                SchemaExtractorPropertyNodeInfo property = properties.get(propertyName);
+                if (!links.containsKey(propertyName) && property != null && getPropertyQuality(property, direction) == QUALITY_OK) {
+                    propertyNames.remove();
+                }
+            }
+        }
     }
 
     @Nonnull
