@@ -39,7 +39,7 @@ import static org.assertj.core.api.Assertions.tuple;
  * Data: s1..s3 -a-> o1..o3; s1, s2, w0..w3 -b-> literal; o1, o2 -c-> t1, t2; x1 -d-> o1; s1 -m-> o1, s2 -m-> literal;
  * g0..g1499 -big-> h0..h1499 and -e-> literal; w0..w3 -sm-> k0..k3; s1 and a blank node -r-> literal; s1 rdf:type K.
  * With -Dpp.dump.dir=folder every scenario writes its relations, quality marks, limits, messages and the executed property-property
- * queries to a file, so that two builds (e.g. development-plus and master) can be compared with a plain diff.
+ * queries to a file, so that two builds can be compared with a plain diff.
  */
 class SchemaExtractorPropertyRelationChecksTest {
 
@@ -271,7 +271,7 @@ class SchemaExtractorPropertyRelationChecksTest {
 
     @Test
     void singleSubjectInstanceCheckBindsTheInstanceDirectly() {
-        // d has the single subject x1: its instance check is a single instance query (development-plus d6766a2), without VALUES
+        // d has the single subject x1: its instance check is a single instance query, without VALUES
         endpoint.failWhen(fullQuery(OUTGOING, "d"));
 
         Schema schema = run("single-subject", request());
@@ -344,7 +344,7 @@ class SchemaExtractorPropertyRelationChecksTest {
         addPropertiesWithCommonLiterals();
         failIncomingDiscovery();
         // m: the literal count and the literal check fail (count unknown; the URL value count fails too, otherwise the literal count would be
-        // estimated from the triple count, #510); q: only the literal count fails (estimated from the triple count 2 and the URL value count 1)
+        // estimated from the triple count); q: only the literal count fails (estimated from the triple count 2 and the URL value count 1)
         endpoint.failWhen(query -> query.contains("?x " + iri("m") + " ?y. FILTER(isLiteral(?y))"));
         endpoint.failWhen(query -> query.contains("COUNT") && query.contains("?x " + iri("m") + " ?y. FILTER(!isLiteral(?y))"));
         endpoint.failWhen(query -> query.contains("COUNT") && query.contains("?x " + iri("q") + " ?y. FILTER(isLiteral(?y))"));
@@ -412,7 +412,7 @@ class SchemaExtractorPropertyRelationChecksTest {
 
     @Test
     void groupedResultWithUnboundKeyAndZeroCountIsEmpty() {
-        // master reads this answer as an empty result (as for the class-to-property checks); development-plus at be93db4 treats it as a failure
+        // an unbound key with the count 0 is read as an empty result (as for the class-to-property checks), not as a failure
         endpoint.respondWhen(fullQuery(INCOMING, "c"), "{ \"head\": { \"vars\": [ \"p2\", \"instances\" ] }, \"results\": { \"bindings\": [ "
                 + "{ \"instances\": { \"type\": \"literal\", \"datatype\": \"http://www.w3.org/2001/XMLSchema#integer\", \"value\": \"0\" } } ] } }");
 
@@ -539,7 +539,7 @@ class SchemaExtractorPropertyRelationChecksTest {
         return query.startsWith("SELECT * WHERE {") && query.endsWith("LIMIT 1") && query.contains(NS);
     }
 
-    // an instance check query: a batch with a VALUES ?x clause, or a single instance query (development-plus d6766a2) - the only grouped
+    // an instance check query: a batch with a VALUES ?x clause, or a single instance query - the only grouped
     // query without ?x
     private static boolean isInstanceQuery(String query) {
         return query.contains("VALUES ?x") || ((query.contains("GROUP BY ?class") || query.contains("GROUP BY ?property")) && !query.contains("?x"));
@@ -628,7 +628,7 @@ class SchemaExtractorPropertyRelationChecksTest {
         String previous = null;
         for (String query : endpoint.getExecutedQueries()) {
             started = started || query.contains("?p2");
-            // the template texts of development-plus and master differ in the blank node checks, the COUNT form and the spacing
+            // the template texts are normalized (blank node checks, the COUNT form, spacing), so that builds whose templates differ there give the same dump
             String normalized = query.replace("SELECT (1 AS ?found) WHERE", "SELECT ?x WHERE").replaceAll("(?i)\\(COUNT\\(\\*\\) AS \\?instances\\)", "(COUNT(?x) as ?instances)")
                     .replaceAll("\\s+", " ").replaceAll(" \\.", ".").replaceAll("\\}\\s+(?=\\})", "}")
                     .replaceAll("^SELECT \\?y WHERE \\{ \\?x (<[^>]+>) \\?y\\. FILTER\\(isBlank\\(\\?y\\)\\) \\}", "SELECT ?x WHERE { ?y $1 ?x. FILTER(isBlank(?x)) }")

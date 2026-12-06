@@ -29,7 +29,7 @@ import static lv.lumii.obis.schema.services.extractor.dto.SchemaExtractorMessage
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * Class-to-property checks (#503) against an in-memory SPARQL endpoint, where selected queries fail.
+ * Class-to-property checks against an in-memory SPARQL endpoint, where selected queries fail.
  * Data: A (a1..a3) -p-> B (b1, b2); A -name-> literal; Big (1500 instances) -q-> literal; C (c1 and a blank node) -r-> literal;
  * a1 -m-> b1, a2 -m-> "lit"; an untyped subject -s-> literal.
  */
@@ -160,7 +160,7 @@ class SchemaExtractorClassPropertyChecksTest {
 
         Schema schema = extract(request);
 
-        // a1 and a3 are covered: count 2 (from partial data) with the base 2 (the successfully checked instances, #510), recounted to 3 with CPRels
+        // a1 and a3 are covered: count 2 (from partial data) with the base 2 (the successfully checked instances), recounted to 3 with CPRels
         if (fineTune == SchemaExtractorRequestDto.FineTuneTripleCountsMode.None) {
             assertLinkedClass(property(schema, "p").getSourceClasses(), "A", 2L, 2L);
         } else {
@@ -359,7 +359,7 @@ class SchemaExtractorClassPropertyChecksTest {
         return query.contains("GROUP BY ?property") && query.contains(NS) && !isInstanceQuery(query);
     }
 
-    // an instance check query: a batch with a VALUES ?x clause, or a single instance query (development-plus d6766a2) - the only grouped
+    // an instance check query: a batch with a VALUES ?x clause, or a single instance query - the only grouped
     // query without ?x
     private static boolean isInstanceQuery(String query) {
         return query.contains("VALUES ?x") || ((query.contains("GROUP BY ?class") || query.contains("GROUP BY ?property")) && !query.contains("?x"));

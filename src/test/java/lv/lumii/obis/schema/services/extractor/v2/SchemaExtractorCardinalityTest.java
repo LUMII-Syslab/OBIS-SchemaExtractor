@@ -36,11 +36,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
 /**
- * Cardinality checks and their failures (#507, development-plus ebdb153) against an in-memory SPARQL endpoint.
+ * Cardinality checks and their failures against an in-memory SPARQL endpoint.
  * Data: A (a1..a3) -p-> B (b1, b2), every a has one p and b1 has two p subjects; a1 -q-> b1, b2 (a2, a3 have no q).
  * A failed cardinality query gives a NOTE(CARDINALITY) message; the cardinality is set from the failure (1, assertion size -1) only with
  * estimateCardinalities and if every failed attempt took more than 45 seconds - such a duration is set by a processor wrapper in the tests.
- * An estimated property level maximum (inverse maximum) is withdrawn by a counterexample of a source (target) class check (development-plus 78b128f).
+ * An estimated property level maximum (inverse maximum) is withdrawn by a counterexample of a source (target) class check.
  * With -Dcardinality.dump.dir=folder every scenario writes its cardinalities and messages to a file, so that two builds can be compared.
  */
 class SchemaExtractorCardinalityTest {
@@ -111,7 +111,7 @@ class SchemaExtractorCardinalityTest {
                 .allMatch(message -> classLevel == (message.getRelatedEntity() != null));
         for (String name : List.of("p", "q")) {
             // the class context checks find a counterexample to the property level maximum of q (a1 has two q values) and to the inverse maximum of p
-            // (b1 has two p subjects): such an estimate is withdrawn (development-plus 78b128f)
+            // (b1 has two p subjects): such an estimate is withdrawn
             boolean withdrawn = ("FIND_PROPERTY_MAX_CARDINALITY".equals(query) && "q".equals(name))
                     || ("FIND_INVERSE_PROPERTY_MAX_CARDINALITY".equals(query) && "p".equals(name));
             boolean estimated = estimate && longFailure && !withdrawn;
@@ -228,7 +228,7 @@ class SchemaExtractorCardinalityTest {
         return new SparqlQueryBuilder(text, SchemaExtractorQueries.FIND_PROPERTY_MAX_CARDINALITY);
     }
 
-    // 78b128f: the withdrawal needs a successful class context check with a counterexample
+    // the withdrawal needs a successful class context check with a counterexample
     @Test
     void failedClassContextCheckDoesNotWithdrawThePropertyLevelEstimate() {
         SchemaExtractorRequestDto request = request(true);
@@ -249,7 +249,7 @@ class SchemaExtractorCardinalityTest {
         assertThat(estimateMessages(schema, "FIND_INVERSE_PROPERTY_MAX_CARDINALITY")).containsExactlyInAnyOrder(NS + "p", NS + "q");
     }
 
-    // 78b128f: without the class context checks (propertyLevelOnly) nothing withdraws the estimate
+    // without the class context checks (propertyLevelOnly) nothing withdraws the estimate
     @Test
     void propertyLevelEstimateIsKeptWithoutClassContextChecks() {
         SchemaExtractorRequestDto request = request(true);

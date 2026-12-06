@@ -40,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
 /**
- * Domain / range checks, their failures and estimates (development-plus 37c2b71) against an in-memory SPARQL endpoint.
+ * Domain / range checks, their failures and estimates against an in-memory SPARQL endpoint.
  * Classes A {a1, a2, a3, k1}, B {b1, b2}, C {c1}, X {e1, k1, k2}:
  * p: a1 -> b1, a2 -> b2 (domain A, range B);
  * m: a1 -> b1, a2 -> "lit" (a literal object, so B is not the range);
@@ -151,7 +151,7 @@ class SchemaExtractorDomainRangeTest {
         assertThat(messages(schema, CHECK_RANGE_FOR_PROPERTY, "t")).extracting(SchemaExtractorMessage::getMessage).containsExactly((String) null);
     }
 
-    // development-plus does not run the importance index checks in the basic mode (so there the estimate of u stays)
+    // the importance index checks withdraw the estimate of u in both modes
     @ParameterizedTest
     @EnumSource(value = SchemaExtractorRequestDto.ImportantIndexesMode.class, names = {"unionBased", "basic"})
     void counterexampleOfAnImportanceIndexCheckWithdrawsTheEstimate(SchemaExtractorRequestDto.ImportantIndexesMode mode) {

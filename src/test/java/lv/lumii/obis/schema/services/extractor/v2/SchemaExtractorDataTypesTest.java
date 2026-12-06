@@ -121,7 +121,7 @@ class SchemaExtractorDataTypesTest {
     }
 
     // sampleLimitForDataTypeCalculation 1200 (below the 1510 literals of d): the limited query is asked first; it fails, the next lower limit 1000 works;
-    // for C the cap (10) is below the limit asked, so the exact query is asked (before #514 it was limited to 1200)
+    // for C the cap (10) is below the limit asked, so the exact query is asked (not one limited to 1200)
     @Test
     void failedLimitedQueryIsRepeatedWithTheLowerLimits() {
         endpoint.failWhen(query -> isDataTypeQuery(query) && limit(query) != null && Long.parseLong(limit(query)) > 1000);

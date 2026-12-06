@@ -232,7 +232,7 @@ class SchemaExtractorValueSampleTest {
         // t in A: no URL values (the property level 0), the literal count failed; w in A: no literals, the URL count failed
         assertSource(schema, "t", "A", 1L, 1L, 0L, null);
         assertSource(schema, "w", "A", 1L, 1L, null, 0L);
-        // development-plus 9f407dc: the known 0 settles the kind of the values, no sample
+        // the known 0 settles the kind of the values, no sample
         assertThat(sampleQueries()).noneMatch(query -> query.startsWith("t ") || query.startsWith("w "));
         assertThat(source(schema, "t", "A").getObjectTripleRatio()).isNull();
         assertThat(source(schema, "w", "A").getObjectTripleRatio()).isNull();
@@ -281,7 +281,7 @@ class SchemaExtractorValueSampleTest {
                 .anySatisfy(query -> assertThat(query).contains(iri("w")));
     }
 
-    // development-plus 931b37c: a sample without URL values does not close the target classes, the target classes are still searched
+    // a sample without URL values does not close the target classes, the target classes are still searched
     // (starting from the quality 3); found target classes correct the ratio: n / (1000 + n), n = their triple counts (at most 1000), at least 0.01
     @Test
     void targetClassesFoundAgainstTheSampleCorrectTheRatio() {
@@ -565,7 +565,7 @@ class SchemaExtractorValueSampleTest {
         return model;
     }
 
-    // an instance check query: a batch with a VALUES ?x clause, or a single instance query (development-plus d6766a2) - the only grouped
+    // an instance check query: a batch with a VALUES ?x clause, or a single instance query - the only grouped
     // query without ?x
     private static boolean isInstanceQuery(String query) {
         return query.contains("VALUES ?x") || ((query.contains("GROUP BY ?class") || query.contains("GROUP BY ?property")) && !query.contains("?x"));

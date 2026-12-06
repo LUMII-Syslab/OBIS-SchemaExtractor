@@ -31,12 +31,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
 /**
- * URL / literal value counts of a property and of a property in a source class context (#510, development-plus 9354a69) against an
+ * URL / literal value counts of a property and of a property in a source class context against an
  * in-memory SPARQL endpoint. Data: a1 (A) -p-> b1 (B), a1 -p-> "x", a2 (A) -p-> "y", b2 (B) -p-> b1, b2 -p-> "z"; a1 -s-> b2.
  * So p has 5 triples (2 URL, 3 literal values), in the source class A 3 (1, 2), in B 2 (1, 1); s has 1 triple (1 URL value).
  * A failed value count is estimated as the total minus the other value count only if the other count is known and the full total is known;
  * otherwise the existence check query is used. If both counts fail, both existence checks are run first, and a 0 found by one of them makes the
- * other count estimable (development-plus c6464a4). The queries are made to fail (or only marked, to see whether they were executed) by a marker
+ * other count estimable. The queries are made to fail (or only marked, to see whether they were executed) by a marker
  * in their template. With -Dvalues.dump.dir=folder every scenario writes its counts, messages and executed queries to a file, to compare two builds.
  */
 class SchemaExtractorValueCountsTest {
@@ -381,7 +381,7 @@ class SchemaExtractorValueCountsTest {
         return model;
     }
 
-    // an instance check query: a batch with a VALUES ?x clause, or a single instance query (development-plus d6766a2) - the only grouped
+    // an instance check query: a batch with a VALUES ?x clause, or a single instance query - the only grouped
     // query without ?x
     private static boolean isInstanceQuery(String query) {
         return query.contains("VALUES ?x") || ((query.contains("GROUP BY ?class") || query.contains("GROUP BY ?property")) && !query.contains("?x"));

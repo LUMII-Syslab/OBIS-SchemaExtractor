@@ -40,7 +40,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 
 /**
- * Closed source / target checks and their failures (#508, development-plus 66b3087) against an in-memory SPARQL endpoint.
+ * Closed source / target checks and their failures against an in-memory SPARQL endpoint.
  * Data: a1 (A) -p-> b1 (B), u1 (no class) -p-> c1 (C), d1 (D) -p-> u2 (no class); a1 -q-> b1; a1 -r-> b1 and a blank node -r-> b1.
  * So p is closed neither at the property level nor for the source class D and the target class C; q is closed; r has a blank node
  * subject without a class (not closed source). A failed check gives a NOTE(CLOSED_SOURCE_TARGET) message and the closed mark false; with

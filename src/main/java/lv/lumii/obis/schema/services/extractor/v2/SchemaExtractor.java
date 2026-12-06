@@ -1528,7 +1528,7 @@ public class SchemaExtractor {
     }
 
     /*
-     * Class-to-property checks (#503) for one direction:
+     * Class-to-property checks for one direction:
      *   SOURCE - property source classes and class outgoing properties (sourceClassesOK, outgoingPropertiesOK),
      *   TARGET - property target classes and class incoming properties (targetClassesOK, incomingPropertiesOK).
      * Each pass is done for all properties or classes before the next one starts:
@@ -3379,7 +3379,7 @@ public class SchemaExtractor {
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
     }
 
-    // Property-property relations (#505): for each relation type, the related properties of every reference property are discovered first
+    // Property-property relations: for each relation type, the related properties of every reference property are discovered first
     // (determineOutgoingProperties, determineIncomingProperties, determineFollowers), then the remaining pairs are resolved and the quality marks
     // are set (checkPropertyRelationPairs). The common subject / common object pairs are resolved once for both properties.
     protected void determinePropertyPropertyRelations(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,

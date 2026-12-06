@@ -279,7 +279,7 @@ class SchemaExtractorMessageModelTest {
 
     @Test
     void unboundZeroAnswerIsNotAnEmptyAnswer() {
-        // development-plus at c0d4320 treats this answer as a failed query, so this run is expected to fail there (as the other unbound zero runs)
+        // a single row with an unbound class and the count 0 is a successful answer without classes, not a failed query
         endpoint.respondWhen(query -> query.contains(iri(NS + "s")) && query.contains("?class") && query.contains("COUNT"),
                 "{ \"head\": { \"vars\": [ \"class\", \"instances\" ] }, \"results\": { \"bindings\": [ "
                         + "{ \"instances\": { \"type\": \"literal\", \"datatype\": \"" + XSD.integer.getURI() + "\", \"value\": \"0\" } } ] } }");
@@ -314,7 +314,7 @@ class SchemaExtractorMessageModelTest {
                 FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS, FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_WITH_LIMITS));
         if (!sampleWorks) {
             failed.add(FIND_CLASS_INSTANCES);
-            // master has own templates for the LIMIT and IRI forms, which do not exist in development-plus
+            // the LIMIT and IRI forms of FIND_CLASS_INSTANCES have their own templates; they fail too
             Arrays.stream(SchemaExtractorQueries.values()).filter(query -> List.of("FIND_CLASS_INSTANCES_WITH_LIMIT", "FIND_CLASS_IRI_INSTANCES_WITH_LIMIT").contains(query.name())).forEach(failed::add);
         }
         fail(request, failed);
@@ -390,7 +390,7 @@ class SchemaExtractorMessageModelTest {
                 .extracting(SchemaExtractorMessage::getMessage).hasSize(2).containsOnly("Property common object triple count unavailable");
     }
 
-    // 66f5498: a class pair message names the source class (related entity) and the target class (related entity 2); a missing pair count is
+    // a class pair message names the source class (related entity) and the target class (related entity 2); a missing pair count is
     // reported for the failed count query, an assumed pair for the failed existence check
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
@@ -430,7 +430,7 @@ class SchemaExtractorMessageModelTest {
                 .allMatch(message -> message.getMessageLevel() == MESSAGE && "Property follower triple count unavailable".equals(message.getMessage()));
     }
 
-    // the unionBased importance index checks (development-plus c6c4f17): Z intersects the important classes X and Y, so for q, the sources, targets
+    // the unionBased importance index checks: Z intersects the important classes X and Y, so for q, the sources, targets
     // and pairs of Z are checked against both of them and, after the failure, against the first of them alone
     @Test
     void failedPrincipalClassChecksAreImportanceIndexNotes() {
@@ -490,7 +490,7 @@ class SchemaExtractorMessageModelTest {
 
     private String catalogueKey(SchemaExtractorMessage message) {
         String text = message.getMessage() == null ? "" : message.getMessage().replaceAll("^Found \\d+ more", "Found N more").replaceAll("\\(LIMIT \\d+\\)", "(LIMIT N)");
-        // master has own query names for the LIMIT and IRI forms of FIND_CLASS_INSTANCES
+        // the LIMIT and IRI forms of FIND_CLASS_INSTANCES have their own query names; the catalogue lists them as FIND_CLASS_INSTANCES
         String queryName = message.getQueryName() == null ? "" : message.getQueryName().replaceAll("^FIND_CLASS_(IRI_)?INSTANCES_WITH_LIMIT$", "FIND_CLASS_INSTANCES");
         return queryName + " " + message.getMessageLevel() + " " + type(message) + " " + text;
     }
