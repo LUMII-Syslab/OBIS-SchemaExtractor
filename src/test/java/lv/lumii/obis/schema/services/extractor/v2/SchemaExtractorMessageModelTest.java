@@ -205,6 +205,21 @@ class SchemaExtractorMessageModelTest {
         assertThat(messages(schema, FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT)).isNotEmpty().allMatch(message -> message.getMessageLevel() == WARNING);
     }
 
+    // the property discovery from classes, where the incoming property query of a class fails (and its limited backups, if limitsFail)
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void failedIncomingPropertyDiscoveryIsReported(boolean limitsFail) {
+        SchemaExtractorRequestDto request = request(SchemaExtractorRequestDto.DistinctQueryMode.no);
+        fail(request, limitsFail ? List.of(FIND_PROPERTIES_WITH_TRIPLE_COUNT, FIND_PROPERTIES, FIND_INCOMING_PROPERTIES_FOR_CLASS, FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT)
+                : List.of(FIND_PROPERTIES_WITH_TRIPLE_COUNT, FIND_PROPERTIES, FIND_INCOMING_PROPERTIES_FOR_CLASS));
+
+        Schema schema = run("property-discovery-incoming-" + (limitsFail ? "fails" : "limited"), request);
+
+        // one message for every class
+        assertThat(messages(schema, limitsFail ? FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT : FIND_INCOMING_PROPERTIES_FOR_CLASS)).isNotEmpty()
+                .allMatch(message -> message.getMessageLevel() == (limitsFail ? MESSAGE : NOTE)).extracting(SchemaExtractorMessage::getEntity).doesNotHaveDuplicates();
+    }
+
     @Test
     void validationObservationsAreNotes() {
         // the statistics queries return less than the name queries
@@ -474,7 +489,7 @@ class SchemaExtractorMessageModelTest {
     }
 
     private String catalogueKey(SchemaExtractorMessage message) {
-        String text = message.getMessage() == null ? "" : message.getMessage().replaceAll("^Found \\d+ more", "Found N more");
+        String text = message.getMessage() == null ? "" : message.getMessage().replaceAll("^Found \\d+ more", "Found N more").replaceAll("\\(LIMIT \\d+\\)", "(LIMIT N)");
         // master has own query names for the LIMIT and IRI forms of FIND_CLASS_INSTANCES
         String queryName = message.getQueryName() == null ? "" : message.getQueryName().replaceAll("^FIND_CLASS_(IRI_)?INSTANCES_WITH_LIMIT$", "FIND_CLASS_INSTANCES");
         return queryName + " " + message.getMessageLevel() + " " + type(message) + " " + text;

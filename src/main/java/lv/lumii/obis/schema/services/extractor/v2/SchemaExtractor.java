@@ -720,9 +720,47 @@ public class SchemaExtractor {
             } else {
                 properties.addAll(addPropertyNames(queryResponse.getResults(), request, schema));
             }
+            properties.addAll(readIncomingPropertiesForClass(request, schema, clazz));
         }
 
         return properties;
+    }
+
+    // The properties incoming into a class (their subjects can be without a class). A failed query is repeated with the sample limits on the class
+    // instances until one succeeds: then a NOTE names the smallest failed query; if none succeeds, a MESSAGE names it and no property is found
+    @Nonnull
+    private Set<String> readIncomingPropertiesForClass(@Nonnull SchemaExtractorRequestDto request, @Nonnull Schema schema, @Nonnull SchemaClass clazz) {
+        SparqlQueryBuilder failedQueryBuilder = incomingPropertyDiscoveryQuery(request, clazz, null);
+        QueryResponse queryResponse = sparqlEndpointProcessor.read(request, failedQueryBuilder);
+        if (!queryResponse.hasErrors()) {
+            return addPropertyNames(queryResponse.getResults(), request, schema);
+        }
+        for (Long limit : sampleLimits) {
+            SparqlQueryBuilder queryBuilder = incomingPropertyDiscoveryQuery(request, clazz, limit);
+            queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+            if (!queryResponse.hasErrors()) {
+                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT,
+                        clazz.getFullName(), null, failedQueryBuilder,
+                        "Incoming properties for the class were checked using a limited sample (LIMIT " + limit + ").");
+                return addPropertyNames(queryResponse.getResults(), request, schema);
+            }
+            failedQueryBuilder = queryBuilder;
+        }
+        addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT,
+                clazz.getFullName(), null, failedQueryBuilder, "Incoming properties for the class could not be determined.");
+        return new HashSet<>();
+    }
+
+    @Nonnull
+    private SparqlQueryBuilder incomingPropertyDiscoveryQuery(@Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaClass clazz, @Nullable Long limit) {
+        SchemaExtractorQueries query = limit == null ? FIND_INCOMING_PROPERTIES_FOR_CLASS : FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT;
+        SparqlQueryBuilder queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL, clazz.getFullName(), clazz.getIsLiteral())
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, clazz.getClassificationProperty());
+        if (limit != null) {
+            queryBuilder.withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
+        }
+        return queryBuilder;
     }
 
     @Nonnull
