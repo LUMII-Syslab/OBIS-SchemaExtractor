@@ -2910,34 +2910,87 @@ public class SchemaExtractor {
 
     protected void determinePropertyDataTypes(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request, int totalCountOfProperties) {
         log.info(request.getCorrelationId() + " - determinePropertyDataTypes [" + property.getPropertyName() + "]");
-        Long tripleCountBase = null;
-        if (request.getSampleLimitForDataTypeCalculation() != null && request.getSampleLimitForDataTypeCalculation() > 0
-                && (property.getDataTripleCount() == null || property.getDataTripleCount() < 0 || property.getDataTripleCount() > request.getSampleLimitForDataTypeCalculation())) {
-            tripleCountBase = request.getSampleLimitForDataTypeCalculation();
+        determineDataTypes(schema, property, null, request, nonNegativeCount(property.getTripleCount()));
+    }
+
+    protected void determinePropertySourceDataTypes(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request, int totalCountOfProperties) {
+        log.info(request.getCorrelationId() + " - determinePropertySourceDataTypes [" + property.getPropertyName() + "]");
+        for (SchemaExtractorClassNodeInfo sourceClass : property.getSourceClasses()) {
+            determineDataTypes(schema, property, sourceClass, request, sourceDataTypeLimitCap(schema, property, sourceClass));
         }
-        // find data types
-        SparqlQueryBuilder queryBuilder;
-        SchemaExtractorQueries query = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT, FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT_DISTINCT);
-        if (tripleCountBase == null) {
-            queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
-        } else {
-            query = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT_WITH_LIMITS, FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT_WITH_LIMITS_DISTINCT);
-            queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
-                    .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, tripleCountBase.toString());
+    }
+
+    // The largest limit worth asking for the data types of a property in a source class: the source triple count extrapolated to the whole property
+    // (property triple count x source triple count / source count base, at most the property triple count) when the source count is limit based;
+    // otherwise the smaller of the property triple count and the class instance count (the known one, if only one is known)
+    @Nullable
+    private Long sourceDataTypeLimitCap(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorClassNodeInfo sourceClass) {
+        Long propertyTotal = nonNegativeCount(property.getTripleCount());
+        Long sourceCount = nonNegativeCount(sourceClass.getTripleCount());
+        Long base = sourceClass.getTripleCountBase();
+        if (propertyTotal != null && sourceCount != null && base != null && base > 0) {
+            BigDecimal total = BigDecimal.valueOf(propertyTotal);
+            return total.multiply(BigDecimal.valueOf(sourceCount)).divideToIntegralValue(BigDecimal.valueOf(base)).min(total).longValueExact();
         }
+        Long classSize = null;
+        for (SchemaClass clazz : schema.getClasses()) {
+            if (Objects.equals(clazz.getFullName(), sourceClass.getClassName()) && Objects.equals(clazz.getClassificationProperty(), sourceClass.getClassificationProperty())) {
+                classSize = nonNegativeCount(clazz.getInstanceCount());
+                if (classSize != null) {
+                    break;
+                }
+            }
+        }
+        if (propertyTotal == null) {
+            return classSize;
+        }
+        return classSize == null ? propertyTotal : Long.valueOf(Math.min(propertyTotal, classSize));
+    }
+
+    // Data types of the property objects (sourceClass null) or of the property objects in a source class. A failed data type query is repeated with
+    // the sample limits below the limit asked (and not above limitCap), until one succeeds: then a NOTE names the smallest failed query and the data
+    // types are counted with the successful limit; if none succeeds, a MESSAGE names the smallest failed query. The language tag query uses the
+    // limit of the successful data type query, without a fallback.
+    private void determineDataTypes(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nullable SchemaExtractorClassNodeInfo sourceClass,
+                                    @Nonnull SchemaExtractorRequestDto request, @Nullable Long limitCap) {
+        Long limit = request.getSampleLimitForDataTypeCalculation();
+        Long literalCount = nonNegativeCount(property.getDataTripleCount());
+        if (limit == null || limit <= 0 || (literalCount != null && literalCount <= limit) || (limitCap != null && limit > limitCap)) {
+            limit = null;
+        }
+
+        String relatedEntity = sourceClass == null ? null : sourceClass.getClassName();
+        SparqlQueryBuilder queryBuilder = dataTypeQuery(request, property, sourceClass, limit);
         QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
         if (queryResponse.hasErrors()) {
+            for (Long fallbackLimit : sampleLimits) {
+                if ((limitCap != null && fallbackLimit > limitCap) || (limit != null && fallbackLimit >= limit)) {
+                    continue;
+                }
+                SparqlQueryBuilder fallbackQueryBuilder = dataTypeQuery(request, property, sourceClass, fallbackLimit);
+                queryResponse = sparqlEndpointProcessor.read(request, fallbackQueryBuilder);
+                if (!queryResponse.hasErrors()) {
+                    limit = fallbackLimit;
+                    break;
+                }
+                queryBuilder = fallbackQueryBuilder;
+            }
+            if (queryResponse.hasErrors()) {
+                addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.DATATYPE,
+                        property.getPropertyName(), relatedEntity, queryBuilder, "Data types for property objects not found");
+                return;
+            }
             addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DATATYPE,
-                    property.getPropertyName(), null, queryBuilder);
+                    property.getPropertyName(), relatedEntity, queryBuilder);
         }
+
+        List<SchemaExtractorDataTypeInfo> dataTypes = sourceClass == null ? property.getDataTypes() : sourceClass.getDataTypes();
         boolean hasEmptyDataType = false;
         for (QueryResult queryResult : queryResponse.getResults()) {
             String resultDataType = queryResult.getValue(SPARQL_QUERY_BINDING_NAME_DATA_TYPE);
-            Long tripleCount = SchemaUtil.getLongValueFromString(queryResult.getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
             if (StringUtils.isNotEmpty(resultDataType)) {
-                property.getDataTypes().add(new SchemaExtractorDataTypeInfo(SchemaUtil.parseDataType(resultDataType), tripleCount, tripleCountBase));
+                Long tripleCount = SchemaUtil.getLongValueFromString(queryResult.getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
+                dataTypes.add(new SchemaExtractorDataTypeInfo(SchemaUtil.parseDataType(resultDataType), tripleCount, limit));
             } else {
                 hasEmptyDataType = true;
             }
@@ -2945,100 +2998,46 @@ public class SchemaExtractor {
 
         // find language tag
         if (hasEmptyDataType) {
-            query = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_DATA_TYPE_LANG_STRING, FIND_PROPERTY_DATA_TYPE_LANG_STRING_DISTINCT);
-            if (tripleCountBase == null) {
-                queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
-            } else {
-                query = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_DATA_TYPE_LANG_STRING_WITH_LIMITS, FIND_PROPERTY_DATA_TYPE_LANG_STRING_WITH_LIMITS_DISTINCT);
-                queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, tripleCountBase.toString());
-            }
+            queryBuilder = languageTagQuery(request, property, sourceClass, limit);
             queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
             if (queryResponse.hasErrors()) {
                 addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DATATYPE,
-                        property.getPropertyName(), null, queryBuilder);
-            }
-            if (!queryResponse.getResults().isEmpty()) {
-                Long tripleCount = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
+                        property.getPropertyName(), relatedEntity, queryBuilder);
+            } else if (!queryResponse.getResults().isEmpty()) {
+                Long tripleCount = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
                 if (tripleCount > 0L) {
-                    property.getDataTypes().add(new SchemaExtractorDataTypeInfo(DATA_TYPE_RDF_LANG_STRING, tripleCount, tripleCountBase));
+                    dataTypes.add(new SchemaExtractorDataTypeInfo(DATA_TYPE_RDF_LANG_STRING, tripleCount, limit));
                 }
             }
         }
     }
 
-    protected void determinePropertySourceDataTypes(@Nonnull Schema schema, @Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull SchemaExtractorRequestDto request, int totalCountOfProperties) {
-        log.info(request.getCorrelationId() + " - determinePropertySourceDataTypes [" + property.getPropertyName() + "]");
-
-        Long tripleCountBase = null;
-        if (request.getSampleLimitForDataTypeCalculation() != null && request.getSampleLimitForDataTypeCalculation() > 0
-                && (property.getDataTripleCount() == null || property.getDataTripleCount() < 0 || property.getDataTripleCount() > request.getSampleLimitForDataTypeCalculation())) {
-            tripleCountBase = request.getSampleLimitForDataTypeCalculation();
+    @Nonnull
+    private SparqlQueryBuilder dataTypeQuery(@Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaExtractorPropertyNodeInfo property,
+                                             @Nullable SchemaExtractorClassNodeInfo sourceClass, @Nullable Long limit) {
+        if (limit == null) {
+            return propertyValueQuery(request, property, sourceClass,
+                    sourceClass == null ? FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT : FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT_FOR_SOURCE,
+                    sourceClass == null ? FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT_DISTINCT : FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT_FOR_SOURCE_DISTINCT);
         }
+        return propertyValueQuery(request, property, sourceClass,
+                sourceClass == null ? FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT_WITH_LIMITS : FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT_FOR_SOURCE_WITH_LIMITS,
+                sourceClass == null ? FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT_WITH_LIMITS_DISTINCT : FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT_FOR_SOURCE_WITH_LIMITS_DISTINCT)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
+    }
 
-        Long finalTripleCountBase = tripleCountBase;
-        property.getSourceClasses().forEach(sourceClass -> {
-            // find data types
-            SparqlQueryBuilder queryBuilder;
-            SchemaExtractorQueries query = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT_FOR_SOURCE, FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT_FOR_SOURCE_DISTINCT);
-            if (finalTripleCountBase == null) {
-                queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, sourceClass.getClassName(), sourceClass.getIsLiteral())
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, sourceClass.getClassificationProperty())
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
-            } else {
-                query = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT_FOR_SOURCE_WITH_LIMITS, FIND_PROPERTY_DATA_TYPE_WITH_TRIPLE_COUNT_FOR_SOURCE_WITH_LIMITS_DISTINCT);
-                queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, sourceClass.getClassName(), sourceClass.getIsLiteral())
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, sourceClass.getClassificationProperty())
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
-                        .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, finalTripleCountBase.toString());
-            }
-            QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-            if (queryResponse.hasErrors()) {
-                addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DATATYPE,
-                        property.getPropertyName(), null, queryBuilder);
-            }
-            boolean hasEmptyDataType = false;
-            for (QueryResult queryResult : queryResponse.getResults()) {
-                String resultDataType = queryResult.getValue(SPARQL_QUERY_BINDING_NAME_DATA_TYPE);
-                Long tripleCount = SchemaUtil.getLongValueFromString(queryResult.getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
-                if (StringUtils.isNotEmpty(resultDataType)) {
-                    sourceClass.getDataTypes().add(new SchemaExtractorDataTypeInfo(SchemaUtil.parseDataType(resultDataType), tripleCount, finalTripleCountBase));
-                } else {
-                    hasEmptyDataType = true;
-                }
-            }
-            // find language tag
-            if (hasEmptyDataType) {
-                query = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_DATA_TYPE_LANG_STRING_FOR_SOURCE, FIND_PROPERTY_DATA_TYPE_LANG_STRING_FOR_SOURCE_DISTINCT);
-                if (finalTripleCountBase == null) {
-                    queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, sourceClass.getClassName(), sourceClass.getIsLiteral())
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, sourceClass.getClassificationProperty())
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false);
-                } else {
-                    query = selectQuery(request.getExactCountCalculations(), FIND_PROPERTY_DATA_TYPE_LANG_STRING_FOR_SOURCE_WITH_LIMITS, FIND_PROPERTY_DATA_TYPE_LANG_STRING_FOR_SOURCE_WITH_LIMITS_DISTINCT);
-                    queryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query)
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, sourceClass.getClassName(), sourceClass.getIsLiteral())
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASSIFICATION_PROPERTY, sourceClass.getClassificationProperty())
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_PROPERTY_FULL, property.getPropertyName(), false)
-                            .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, finalTripleCountBase.toString());
-                }
-                queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
-                if (!queryResponse.getResults().isEmpty()) {
-                    Long tripleCount = SchemaUtil.getLongValueFromString(queryResponse.getResults().get(0).getValue(SchemaConstants.SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT));
-                    if (tripleCount > 0L) {
-                        sourceClass.getDataTypes().add(new SchemaExtractorDataTypeInfo(DATA_TYPE_RDF_LANG_STRING, tripleCount, finalTripleCountBase));
-                    }
-                } else if (queryResponse.hasErrors()) {
-                    addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.DATATYPE,
-                            property.getPropertyName(), null, queryBuilder);
-                }
-            }
-        });
+    @Nonnull
+    private SparqlQueryBuilder languageTagQuery(@Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaExtractorPropertyNodeInfo property,
+                                                @Nullable SchemaExtractorClassNodeInfo sourceClass, @Nullable Long limit) {
+        if (limit == null) {
+            return propertyValueQuery(request, property, sourceClass,
+                    sourceClass == null ? FIND_PROPERTY_DATA_TYPE_LANG_STRING : FIND_PROPERTY_DATA_TYPE_LANG_STRING_FOR_SOURCE,
+                    sourceClass == null ? FIND_PROPERTY_DATA_TYPE_LANG_STRING_DISTINCT : FIND_PROPERTY_DATA_TYPE_LANG_STRING_FOR_SOURCE_DISTINCT);
+        }
+        return propertyValueQuery(request, property, sourceClass,
+                sourceClass == null ? FIND_PROPERTY_DATA_TYPE_LANG_STRING_WITH_LIMITS : FIND_PROPERTY_DATA_TYPE_LANG_STRING_FOR_SOURCE_WITH_LIMITS,
+                sourceClass == null ? FIND_PROPERTY_DATA_TYPE_LANG_STRING_WITH_LIMITS_DISTINCT : FIND_PROPERTY_DATA_TYPE_LANG_STRING_FOR_SOURCE_WITH_LIMITS_DISTINCT)
+                .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
     }
 
     // Property-property relations (#505): for each relation type, the related properties of every reference property are discovered first
