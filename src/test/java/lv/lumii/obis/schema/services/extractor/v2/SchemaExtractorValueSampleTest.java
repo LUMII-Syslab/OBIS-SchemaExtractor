@@ -1,6 +1,7 @@
 package lv.lumii.obis.schema.services.extractor.v2;
 
 import lv.lumii.obis.schema.model.v2.Schema;
+import lv.lumii.obis.schema.model.v2.SchemaClass;
 import lv.lumii.obis.schema.model.v2.SchemaProperty;
 import lv.lumii.obis.schema.model.v2.SchemaPropertyLinkedClassDetails;
 import lv.lumii.obis.schema.services.ObjectConversionService;
@@ -15,6 +16,9 @@ import org.apache.jena.vocabulary.RDF;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.math.BigDecimal;
@@ -277,20 +281,154 @@ class SchemaExtractorValueSampleTest {
                 .anySatisfy(query -> assertThat(query).contains(iri("w")));
     }
 
+    // development-plus 931b37c: a sample without URL values does not close the target classes, the target classes are still searched
+    // (starting from the quality 3); found target classes correct the ratio: n / (1000 + n), n = their triple counts (at most 1000), at least 0.01
     @Test
-    void sampleWithoutUrlValuesClosesTheTargetClasses() {
+    void targetClassesFoundAgainstTheSampleCorrectTheRatio() {
         SchemaExtractorRequestDto request = request();
-        request.setCrossCheckTargetClassesOnNonLiteralPropertyObjectCheckFailure(true);
+        request.setCalculateCardinalities(SchemaExtractorRequestDto.CalculatePropertyFeatureMode.propertyLevelOnly);
         failAllPropertyCounts(request);
-        // a sample of p without URL values
+        mark(request, "FIND_INVERSE_PROPERTY_MAX_CARDINALITY");
+        // a sample of p without URL values (p has 2 URL values: a1 -p-> b1, b2 -p-> b1)
         endpoint.respondWhen(query -> query.contains(SAMPLE_QUERY_TEXT) && query.contains(iri("p")), sampleResponse(5, 0));
 
         Schema schema = run("gates-sampled-literals", request);
 
-        assertRatio(property(schema, "p").getObjectTripleRatio(), "0.00");
-        // the sample overrides the request setting for a failed check
-        assertThat(targetClasses(schema, "p")).isEmpty();
+        // p: B found with 2 triples, 2 / 1002 rounds to 0.00, so the minimum 0.01; the counts are not changed
+        assertThat(targetClasses(schema, "p")).containsExactly(NS + "B");
+        assertRatio(property(schema, "p").getObjectTripleRatio(), "0.01");
+        assertCounts(property(schema, "p"), 5L, null, null);
+        assertThat(property(schema, "p").getTargetClassesOK()).isEqualTo(7);
+        // t: the sample has no URL values and the search finds no target classes: confirmed by the search, 7; the ratio stays
+        assertThat(targetClasses(schema, "t")).isEmpty();
+        assertRatio(property(schema, "t").getObjectTripleRatio(), "0.00");
+        assertThat(property(schema, "t").getTargetClassesOK()).isEqualTo(7);
         assertThat(targetClasses(schema, "w")).containsExactly(NS + "B");
+        // the corrected p now has non-literal objects: the inverse cardinality of p is calculated (not of t)
+        assertThat(executed("FIND_INVERSE_PROPERTY_MAX_CARDINALITY")).filteredOn(query -> query.contains(NS)).hasSize(2)
+                .anySatisfy(query -> assertThat(query).contains(iri("p")))
+                .anySatisfy(query -> assertThat(query).contains(iri("w")));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"250, 0.20", "1000, 0.50", "1500, 0.50"})
+    void correctedRatioIsAtMostOneHalf(long targetCount, String expectedRatio) {
+        SchemaExtractorRequestDto request = request();
+        failAllPropertyCounts(request);
+        mark(request, "FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT");
+        endpoint.respondWhen(query -> query.contains(SAMPLE_QUERY_TEXT) && query.contains(iri("p")), sampleResponse(5, 0));
+        endpoint.respondWhen(query -> query.contains(marker("FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT")) && query.contains(iri("p")),
+                "{ \"head\": { \"vars\": [ \"class\", \"instances\" ] }, \"results\": { \"bindings\": [ "
+                        + "{ \"class\": { \"type\": \"uri\", \"value\": \"" + NS + "B\" }, "
+                        + "\"instances\": { \"type\": \"literal\", \"datatype\": \"http://www.w3.org/2001/XMLSchema#integer\", \"value\": \"" + targetCount + "\" } } ] } }");
+
+        Schema schema = run("corrected-ratio-" + targetCount, request);
+
+        assertRatio(property(schema, "p").getObjectTripleRatio(), expectedRatio);
+    }
+
+    // a property without URL values by the counts (t: the URL value count 0) is not checked for target classes, its empty target class set is complete
+    @Test
+    void propertyWithoutUrlValuesHasCompleteTargetClassesWithoutChecks() {
+        SchemaExtractorRequestDto request = request();
+        mark(request, "FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT");
+
+        Schema schema = run("targets-confirmed-absence", request);
+
+        assertCounts(property(schema, "t"), 1L, 0L, 1L);
+        assertThat(property(schema, "t").getTargetClassesOK()).isEqualTo(7);
+        assertThat(executed("FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT")).noneMatch(query -> query.contains(iri("t")))
+                .anyMatch(query -> query.contains(iri("p")));
+        assertThat(property(schema, "p").getTargetClassesOK()).isEqualTo(7);
+    }
+
+    // without the counts and a usable sample nothing is assumed: the target classes are searched as usual, also without the cross-check
+    @Test
+    void unknownUrlValuesAreSearchedAsUsual() {
+        SchemaExtractorRequestDto request = request();
+        request.setCalculateSourceAndTargetPairs(true);
+        failAllPropertyCounts(request);
+        endpoint.failWhen(query -> query.contains(SAMPLE_QUERY_TEXT) || query.startsWith("SELECT ?x ?y WHERE"));
+
+        Schema schema = run("targets-unknown", request);
+
+        assertThat(property(schema, "p").getObjectTripleRatio()).isNull();
+        assertThat(targetClasses(schema, "p")).containsExactly(NS + "B");
+        assertThat(targetClasses(schema, "w")).containsExactly(NS + "B");
+        assertThat(targetClasses(schema, "t")).isEmpty();
+        assertThat(schema.getProperties()).allMatch(property -> property.getTargetClassesOK() == 7);
+        // and the class pairs
+        assertThat(property(schema, "p").getClassPairs()).isNotEmpty();
+    }
+
+    // the target class mark of a property with a sample without URL values does not drop below 3: the instance based check of p covers only
+    // 1 of 4 objects (the object enumeration answers b1, b2, a1, a2; below 30%: the mark 1 for other properties)
+    @Test
+    void sampledAbsenceKeepsTheTargetMarkAtLeastThree() {
+        SchemaExtractorRequestDto request = request();
+        failAllPropertyCounts(request);
+        endpoint.respondWhen(query -> query.contains(SAMPLE_QUERY_TEXT) && query.contains(iri("p")), sampleResponse(5, 0));
+        mark(request, "FIND_PROPERTY_OBJECTS_INSTANCES");
+        StringBuilder objects = new StringBuilder();
+        for (String object : List.of("b1", "b2", "a1", "a2")) {
+            objects.append(objects.isEmpty() ? "" : ", ").append("{ \"x\": { \"type\": \"uri\", \"value\": \"").append(NS).append(object).append("\" } }");
+        }
+        endpoint.respondWhen(query -> query.contains(marker("FIND_PROPERTY_OBJECTS_INSTANCES")) && query.contains(iri("p")),
+                "{ \"head\": { \"vars\": [ \"x\" ] }, \"results\": { \"bindings\": [ " + objects + " ] } }");
+        for (String queryName : List.of("FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT", "FIND_PROPERTY_TARGETS_WITHOUT_TRIPLE_COUNT",
+                "FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_INSTANCES", "FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS",
+                "FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_WITH_LIMITS", "FIND_INSTANCE_INCOMING_PROPERTIES", "FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES")) {
+            fail(request, queryName);
+        }
+        // the single instance target class query answers only for b1
+        mark(request, "FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE");
+        endpoint.failWhen(query -> query.contains(marker("FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE")) && !query.contains(iri("b1")));
+
+        Schema schema = run("targets-sampled-absence-floor", request);
+
+        assertThat(executed("FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT_FOR_SINGLE_INSTANCE")).anyMatch(query -> query.contains(iri("p")) && query.contains(iri("b1")));
+        assertThat(property(schema, "p").getTargetClassesOK()).isEqualTo(3);
+    }
+
+    // the unresolved target class pairs of the properties with a sample without URL values (p and t) are checked individually only with the
+    // cross-check; a skipped check is unresolved: the property keeps 3, the class gets the failure scale mark (as for a failed check)
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void unresolvedTargetPairsOfSampledLiteralsAreCheckedOnlyWithTheCrossCheck(boolean crossCheck) {
+        SchemaExtractorRequestDto request = request();
+        request.setCrossCheckTargetClassesOnNonLiteralPropertyObjectCheckFailure(crossCheck);
+        failAllPropertyCounts(request);
+        endpoint.respondWhen(query -> query.contains(SAMPLE_QUERY_TEXT) && query.contains(iri("p")), sampleResponse(5, 0));
+        // the property, instance and class based target class checks fail: only the individual pairs are left
+        for (String queryName : List.of("FIND_PROPERTY_TARGETS_WITH_TRIPLE_COUNT", "FIND_PROPERTY_TARGETS_WITHOUT_TRIPLE_COUNT", "FIND_PROPERTY_OBJECTS_INSTANCES",
+                "FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS", "FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_WITH_LIMITS",
+                "FIND_INSTANCE_INCOMING_PROPERTIES", "FIND_SINGLE_INSTANCE_INCOMING_PROPERTIES")) {
+            fail(request, queryName);
+        }
+        mark(request, "CHECK_CLASS_AS_PROPERTY_TARGET");
+
+        Schema schema = run("targets-skipped-pairs-" + crossCheck, request);
+
+        // w (sampled URL values) is always checked by pairs
+        assertThat(targetClasses(schema, "w")).containsExactly(NS + "B");
+        assertThat(executed("CHECK_CLASS_AS_PROPERTY_TARGET")).anyMatch(query -> query.contains(iri("w")));
+        if (crossCheck) {
+            assertThat(executed("CHECK_CLASS_AS_PROPERTY_TARGET")).anyMatch(query -> query.contains(iri("p")))
+                    .anyMatch(query -> query.contains(iri("t")));
+            assertThat(targetClasses(schema, "p")).containsExactly(NS + "B");
+            assertRatio(property(schema, "p").getObjectTripleRatio(), "0.01");
+            assertThat(schema.getProperties()).allMatch(property -> property.getTargetClassesOK() == 7);
+            assertThat(schema.getClasses()).allMatch(clazz -> clazz.getIncomingPropertiesOK() == 7);
+        } else {
+            assertThat(executed("CHECK_CLASS_AS_PROPERTY_TARGET")).noneMatch(query -> query.contains(iri("p")) || query.contains(iri("t")));
+            assertThat(targetClasses(schema, "p")).isEmpty();
+            assertRatio(property(schema, "p").getObjectTripleRatio(), "0.00");
+            assertThat(property(schema, "p").getTargetClassesOK()).isEqualTo(3);
+            assertThat(property(schema, "t").getTargetClassesOK()).isEqualTo(3);
+            assertThat(property(schema, "w").getTargetClassesOK()).isEqualTo(7);
+            // A and B: 2 of 3 properties unresolved
+            assertThat(schema.getClasses()).allMatch(clazz -> clazz.getIncomingPropertiesOK() == SchemaExtractor.classPropertyFailureQuality(2, 3));
+        }
     }
 
     private void failAllPropertyCounts(SchemaExtractorRequestDto request) {
@@ -489,13 +627,16 @@ class SchemaExtractorValueSampleTest {
         List<String> lines = new ArrayList<>();
         schema.getProperties().stream().sorted(Comparator.comparing(SchemaProperty::getFullName)).forEach(property -> {
             lines.add(property.getFullName() + " " + property.getTripleCount() + " url=" + property.getObjectTripleCount() + " literal=" + property.getDataTripleCount()
-                    + " ratio=" + property.getObjectTripleRatio() + " maxInverse=" + property.getMaxInverseCardinality());
+                    + " ratio=" + property.getObjectTripleRatio() + " maxInverse=" + property.getMaxInverseCardinality()
+                    + " sourceOK=" + property.getSourceClassesOK() + " targetOK=" + property.getTargetClassesOK());
             property.getSourceClasses().stream().sorted(Comparator.comparing(SchemaPropertyLinkedClassDetails::getClassFullName)).forEach(link -> lines.add("    source "
                     + link.getClassFullName() + " " + link.getTripleCount() + "/" + link.getTripleCountBase() + " url=" + link.getObjectTripleCount()
                     + " literal=" + link.getDataTripleCount() + " ratio=" + link.getObjectTripleRatio()));
             property.getTargetClasses().stream().sorted(Comparator.comparing(SchemaPropertyLinkedClassDetails::getClassFullName)).forEach(link -> lines.add("    target "
                     + link.getClassFullName() + " " + link.getTripleCount()));
         });
+        schema.getClasses().stream().sorted(Comparator.comparing(SchemaClass::getFullName)).forEach(clazz -> lines.add(clazz.getFullName()
+                + " outgoingOK=" + clazz.getOutgoingPropertiesOK() + " incomingOK=" + clazz.getIncomingPropertiesOK()));
         schema.getMessages().stream().map(message -> message.getMessageLevel() + " " + message.getFunctionalityType() + " " + message.getEntity() + " "
                 + message.getRelatedEntity() + " " + message.getQueryName() + " " + message.getMessage()).sorted().forEach(lines::add);
         endpoint.getExecutedQueries().stream().distinct().sorted().forEach(query -> lines.add("query " + query.replaceAll("\\s+", " ")));

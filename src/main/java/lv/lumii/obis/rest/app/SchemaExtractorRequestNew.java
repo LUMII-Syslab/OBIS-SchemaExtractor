@@ -136,7 +136,7 @@ public class SchemaExtractorRequestNew {
     @Parameter(hidden = true, description = "Total instance count limit for exact count calculations", schema = @Schema(implementation = Long.class, defaultValue = "10000000"))
     private Long maxInstanceLimitForExactCount;
 
-    @Parameter(hidden = true, description = "Cross check target classes on non-literal property object check failure", schema = @Schema(implementation = Boolean.class, defaultValue = "false"))
+    @Parameter(hidden = true, description = "Check unresolved target-class pairs individually when a sample found only literal objects", schema = @Schema(implementation = Boolean.class, defaultValue = "false"))
     private Boolean crossCheckTargetClassesOnNonLiteralPropertyObjectCheckFailure;
 
     @Parameter(description = "List of excluded namespaces (e.g., http://www.openlinksw.com/schemas/virtrdf#)",

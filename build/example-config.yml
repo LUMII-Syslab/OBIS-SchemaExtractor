@@ -289,7 +289,7 @@ calculateDistinctTriples: true
 # Allowed values: 0 or any positive integer
 maxInstanceLimitForExactCount: 10000000
 
-# Description: Cross check target classes on non-literal property object check failure.
+# Description: Check unresolved target-class pairs individually when a sample found only literal objects.
 # Required: false
 # Default: false
 # Allowed values: [true, false]

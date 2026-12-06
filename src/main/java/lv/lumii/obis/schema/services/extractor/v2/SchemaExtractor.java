@@ -890,13 +890,27 @@ public class SchemaExtractor {
         // source and target classes of properties: the class-to-property checks are done for all properties and classes together
         Map<SchemaClass, Boolean> classBlankInstances = new HashMap<>();
         determineClassPropertyLinks(schema, properties, classBlankInstances, request, LinkedClassType.SOURCE);
+        // target classes: a property without non-literal objects (known from the counts) has a complete empty target class set (7) without checks;
+        // a property whose value sample found no non-literal objects is checked starting from 3 (limit based evidence from the property side)
         Map<String, SchemaExtractorPropertyNodeInfo> targetProperties = new HashMap<>();
-        properties.forEach((propertyName, property) -> {
-            if (calculateTargetClasses(request, property)) {
-                targetProperties.put(propertyName, property);
+        for (Map.Entry<String, SchemaExtractorPropertyNodeInfo> entry : properties.entrySet()) {
+            SchemaExtractorPropertyNodeInfo property = entry.getValue();
+            if (hasConfirmedNoNonLiteralObjects(property)) {
+                property.setTargetClassesOK(QUALITY_OK);
+            } else {
+                if (isFalse(nonLiteralObjectsExistence(property))) {
+                    property.setTargetClassesOK(QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED);
+                }
+                targetProperties.put(entry.getKey(), property);
             }
-        });
+        }
         determineClassPropertyLinks(schema, targetProperties, classBlankInstances, request, LinkedClassType.TARGET);
+        // found target classes are evidence of non-literal objects against the value sample
+        for (SchemaExtractorPropertyNodeInfo property : targetProperties.values()) {
+            if (isFalse(nonLiteralObjectsExistence(property)) && !property.getTargetClasses().isEmpty()) {
+                correctSampledObjectTripleRatio(property);
+            }
+        }
 
         // property-property relations: after the class-to-property checks, for all properties together (the pairs are resolved after the discovery of all properties)
         if (isTrue(request.getCalculatePropertyPropertyRelations())) {
@@ -913,7 +927,8 @@ public class SchemaExtractor {
 
             determinePropertySourceValueTripleCounts(schema, property, request, totalCountOfProperties);
 
-            if (calculateTargetClasses(request, property) && isTrue(request.getCalculateSourceAndTargetPairs())) {
+            if (isTrue(request.getCalculateSourceAndTargetPairs()) && !hasConfirmedNoNonLiteralObjects(property)
+                    && isNotFalse(nonLiteralObjectsExistence(property))) {
                 determinePropertySourceTargetPairs(schema, property, request, totalCountOfProperties);
             }
 
@@ -1348,10 +1363,13 @@ public class SchemaExtractor {
         // 4) individual class-property pairs
         Map<SchemaClass, Integer> classFailures = new HashMap<>();
         Map<String, Integer> propertyFailures = new HashMap<>();
-        checkIndividualClassPropertyPairs(schema, properties, classes, classFailures, propertyFailures, request, direction);
+        Map<SchemaClass, Integer> classSkippedPairChecks = new HashMap<>();
+        Map<String, Integer> propertySkippedPairChecks = new HashMap<>();
+        checkIndividualClassPropertyPairs(schema, properties, classes, classFailures, propertyFailures, classSkippedPairChecks, propertySkippedPairChecks,
+                request, direction);
 
         // 5) quality marks
-        setClassPropertyQualityMarks(properties, classes, classFailures, propertyFailures, direction);
+        setClassPropertyQualityMarks(properties, classes, classFailures, propertyFailures, classSkippedPairChecks, propertySkippedPairChecks, direction);
         publishClassPropertyLinks(schema, properties, classes, emptyClassQueries, request, direction);
     }
 
@@ -1589,11 +1607,15 @@ public class SchemaExtractor {
 
     protected void checkIndividualClassPropertyPairs(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
                                                      @Nonnull List<SchemaClass> classes, @Nonnull Map<SchemaClass, Integer> classFailures,
-                                                     @Nonnull Map<String, Integer> propertyFailures, @Nonnull SchemaExtractorRequestDto request,
+                                                     @Nonnull Map<String, Integer> propertyFailures, @Nonnull Map<SchemaClass, Integer> classSkippedPairChecks,
+                                                     @Nonnull Map<String, Integer> propertySkippedPairChecks, @Nonnull SchemaExtractorRequestDto request,
                                                      @Nonnull LinkedClassType direction) {
         logClassPropertyProcedure(request, direction == LinkedClassType.SOURCE ? "checkIndividualClassToPropertyPairs" : "checkIndividualPropertyToClassPairs", null);
         Set<String> handledProperties = findHandledProperties(properties, classes, request, direction);
         boolean recountPartialCounts = request.getFineTuneTripleCounts() != SchemaExtractorRequestDto.FineTuneTripleCountsMode.None;
+        // without the cross-check, the unresolved target class pairs of a property whose value sample found no non-literal objects are not checked
+        boolean skipSampledAbsenceTargets = direction == LinkedClassType.TARGET
+                && isNotTrue(request.getCrossCheckTargetClassesOnNonLiteralPropertyObjectCheckFailure());
         SchemaExtractorQueries checkQuery = direction == LinkedClassType.SOURCE ? CHECK_CLASS_AS_PROPERTY_SOURCE : CHECK_CLASS_AS_PROPERTY_TARGET;
         for (SchemaClass clazz : classes) {
             if (getClassQuality(clazz, direction) == QUALITY_OK) {
@@ -1608,6 +1630,12 @@ public class SchemaExtractor {
                 if (link == null) {
                     // a complete class set of the property: this class is not linked to the property
                     if (getPropertyQuality(property, direction) == QUALITY_OK) {
+                        continue;
+                    }
+                    // a skipped check is not an answer: the pair stays unresolved (not a failure, but no 7 for the class or the property)
+                    if (skipSampledAbsenceTargets && isFalse(nonLiteralObjectsExistence(property))) {
+                        classSkippedPairChecks.merge(clazz, 1, Integer::sum);
+                        propertySkippedPairChecks.merge(property.getPropertyName(), 1, Integer::sum);
                         continue;
                     }
                     // a) the class-property pair is checked individually (the answer "no" is not a failure)
@@ -1656,17 +1684,23 @@ public class SchemaExtractor {
 
     protected void setClassPropertyQualityMarks(@Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties, @Nonnull List<SchemaClass> classes,
                                                 @Nonnull Map<SchemaClass, Integer> classFailures, @Nonnull Map<String, Integer> propertyFailures,
+                                                @Nonnull Map<SchemaClass, Integer> classSkippedPairChecks, @Nonnull Map<String, Integer> propertySkippedPairChecks,
                                                 @Nonnull LinkedClassType direction) {
         for (SchemaClass clazz : classes) {
-            int failures = classFailures.getOrDefault(clazz, 0);
-            if (failures == 0) {
+            // skipped pair checks are unresolved like the failed ones
+            int unresolved = classFailures.getOrDefault(clazz, 0) + classSkippedPairChecks.getOrDefault(clazz, 0);
+            if (unresolved == 0) {
                 setClassQuality(clazz, direction, QUALITY_OK);
             } else if (getClassQuality(clazz, direction) < QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED) {
-                setClassQuality(clazz, direction, classPropertyFailureQuality(failures, properties.size()));
+                setClassQuality(clazz, direction, classPropertyFailureQuality(unresolved, properties.size()));
             }
         }
         boolean allClassesLimitBased = classes.stream().allMatch(clazz -> getClassQuality(clazz, direction) >= QUALITY_LIMIT_BASED);
         for (SchemaExtractorPropertyNodeInfo property : properties.values()) {
+            // a property with skipped pair checks keeps the quality it already has (at least 3, see setPropertyQuality)
+            if (propertySkippedPairChecks.getOrDefault(property.getPropertyName(), 0) > 0) {
+                continue;
+            }
             int failures = propertyFailures.getOrDefault(property.getPropertyName(), 0);
             if (failures == 0) {
                 setPropertyQuality(property, direction, QUALITY_OK);
@@ -2098,11 +2132,12 @@ public class SchemaExtractor {
         return quality != null ? quality : 0;
     }
 
+    // the target class quality of a property whose value sample found no non-literal objects is at least 3
     private void setPropertyQuality(@Nonnull SchemaExtractorPropertyNodeInfo property, @Nonnull LinkedClassType direction, int quality) {
         if (direction == LinkedClassType.SOURCE) {
             property.setSourceClassesOK(quality);
         } else {
-            property.setTargetClassesOK(quality);
+            property.setTargetClassesOK(isFalse(nonLiteralObjectsExistence(property)) ? Math.max(QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED, quality) : quality);
         }
     }
 
@@ -5498,20 +5533,30 @@ public class SchemaExtractor {
         return regularQuery;
     }
 
-    // without a URL value count, the value sample decides; without both, the request setting
-    private boolean calculateTargetClasses(@Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaExtractorPropertyNodeInfo property) {
+    // no non-literal objects by the counts: the URL value count is 0, or the triple count is 0 or equal to the literal value count (a value sample is not enough)
+    private boolean hasConfirmedNoNonLiteralObjects(@Nonnull SchemaExtractorPropertyNodeInfo property) {
         Long objectCount = property.getObjectTripleCount();
         if (objectCount != null) {
-            return objectCount != 0;
+            return objectCount == 0;
         }
-        if (property.getTripleCount() != null && property.getTripleCount().equals(property.getDataTripleCount())) {
-            return false;
+        Long total = nonNegativeCount(property.getTripleCount());
+        return total != null && (total == 0 || total.equals(property.getDataTripleCount()));
+    }
+
+    // The value sample found no non-literal objects, but target classes were found: the ratio is corrected with the found target class triple counts n
+    // (at most 1000) against 1000 literal values, n / (1000 + n), so at most 0.50 and at least 0.01; the value counts are not changed
+    private void correctSampledObjectTripleRatio(@Nonnull SchemaExtractorPropertyNodeInfo property) {
+        long literalBase = 1000;
+        long objectCount = 0;
+        for (SchemaExtractorClassNodeInfo targetClass : property.getTargetClasses()) {
+            Long count = nonNegativeCount(targetClass.getTripleCount());
+            if (count != null) {
+                objectCount += Math.min(count, literalBase - objectCount);
+            }
         }
-        Boolean sampledExistence = property.getNonLiteralObjectsExistence();
-        if (sampledExistence != null) {
-            return sampledExistence;
-        }
-        return request.getCrossCheckTargetClassesOnNonLiteralPropertyObjectCheckFailure();
+        BigDecimal ratio = BigDecimal.valueOf(objectCount).divide(BigDecimal.valueOf(literalBase + objectCount), 2, RoundingMode.HALF_UP);
+        property.setObjectTripleRatio(ratio.max(BigDecimal.valueOf(1, 2)));
+        property.setNonLiteralObjectsExistence(true);
     }
 
 }
