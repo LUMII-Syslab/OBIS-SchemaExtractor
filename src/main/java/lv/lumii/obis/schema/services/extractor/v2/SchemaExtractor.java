@@ -796,7 +796,7 @@ public class SchemaExtractor {
             } else {
                 setPropertyDiscoveryCounts(clazz, direction, counts, limit);
             }
-            if (queryResponse.getResults().isEmpty()) {
+            if (isEmptyGroupedResult(queryResponse, SPARQL_QUERY_BINDING_NAME_PROPERTY, counts != null)) {
                 addExtractionMessage(schema, direction == LinkedClassType.SOURCE ? MESSAGE : NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT,
                         clazz.getFullName(), null, queryBuilder, "Empty results found. Context: property retrieval via classes");
                 return new HashSet<>();
@@ -1847,7 +1847,7 @@ public class SchemaExtractor {
                                     + " classes by other methods is in progress.");
                 }
             } else {
-                if (queryResponse.getResults().isEmpty()) {
+                if (isEmptyGroupedResult(queryResponse, SPARQL_QUERY_BINDING_NAME_CLASS, withCounts)) {
                     emptyClassQueries.put(property.getPropertyName(), query);
                 }
                 counts.forEach((className, count) -> addClassPropertyLink(classesByName.get(className), property.getPropertyName(), count, null, true, false, direction));
@@ -2522,6 +2522,16 @@ public class SchemaExtractor {
             }
         }
         return counts;
+    }
+
+    // An empty answer of a grouped query: no rows, or (with counts) only rows with an unbound key and the count 0, which some endpoints give
+    // for an empty grouped result (the rows readGroupedCounts skips as empty). A failed query is not empty.
+    private boolean isEmptyGroupedResult(@Nonnull QueryResponse queryResponse, @Nonnull String keyBinding, boolean withCounts) {
+        if (queryResponse.hasErrors()) {
+            return false;
+        }
+        return queryResponse.getResults().stream().allMatch(queryResult -> withCounts && queryResult.getResultObject(keyBinding) == null
+                && Long.valueOf(0L).equals(parseCount(queryResult.getValue(SPARQL_QUERY_BINDING_NAME_INSTANCES_COUNT))));
     }
 
     // A property found outside the property list: a valid URI, not in an excluded namespace and not a known property (false without knownPropertyNames)

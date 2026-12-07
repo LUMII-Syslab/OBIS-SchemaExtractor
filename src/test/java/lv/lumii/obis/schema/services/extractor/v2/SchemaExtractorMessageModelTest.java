@@ -288,8 +288,8 @@ class SchemaExtractorMessageModelTest {
     }
 
     @Test
-    void unboundZeroAnswerIsNotAnEmptyAnswer() {
-        // a single row with an unbound class and the count 0 is a successful answer without classes, not a failed query
+    void unboundZeroAnswerIsAnEmptyAnswer() {
+        // a single row with an unbound class and the count 0 is an empty answer (not a failed query): the message names the query, as for no rows
         endpoint.respondWhen(query -> query.contains(iri(NS + "s")) && query.contains("?class") && query.contains("COUNT"),
                 "{ \"head\": { \"vars\": [ \"class\", \"instances\" ] }, \"results\": { \"bindings\": [ "
                         + "{ \"instances\": { \"type\": \"literal\", \"datatype\": \"" + XSD.integer.getURI() + "\", \"value\": \"0\" } } ] } }");
@@ -297,7 +297,7 @@ class SchemaExtractorMessageModelTest {
         Schema schema = run("no-classes-unbound", request(SchemaExtractorRequestDto.DistinctQueryMode.no));
 
         assertThat(schema.getMessages()).filteredOn(message -> "No source class for a property".equals(message.getMessage()) && (NS + "s").equals(message.getEntity()))
-                .extracting(SchemaExtractorMessage::getQueryName).containsExactly("No_Source_Class_For_Property");
+                .extracting(SchemaExtractorMessage::getQueryName).containsExactly("FIND_PROPERTY_SOURCES_WITH_TRIPLE_COUNT");
     }
 
     @Test

@@ -14,6 +14,8 @@ import org.apache.jena.vocabulary.RDF;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -207,15 +209,18 @@ class SchemaExtractorPropertyDiscoveryTest {
                         tuple(WARNING, NS + "B", "FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT", "1000", "Outgoing properties for the class could not be determined."));
     }
 
-    // the incoming query of B answers with an empty result: a NOTE names it; "link" is found as an outgoing property of A
-    @Test
-    void emptyIncomingAnswerIsANote() {
+    // the incoming query of B answers with an empty result (no rows, or one row with an unbound property and the count 0, as some endpoints answer
+    // an empty grouped query): a NOTE names it; "link" is found as an outgoing property of A
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void emptyIncomingAnswerIsANote(boolean unboundZeroRow) {
         SchemaExtractorRequestDto request = request();
         fail(request, SchemaExtractorQueries.FIND_PROPERTIES_WITH_TRIPLE_COUNT, SchemaExtractorQueries.FIND_PROPERTIES);
+        String rows = unboundZeroRow ? "{ \"instances\": { \"type\": \"literal\", \"datatype\": \"http://www.w3.org/2001/XMLSchema#integer\", \"value\": \"0\" } }" : "";
         endpoint.respondWhen(query -> isIncomingQuery(query) && isCounted(query) && query.contains("<" + NS + "B>"),
-                "{ \"head\": { \"vars\": [ \"property\", \"instances\" ] }, \"results\": { \"bindings\": [ ] } }");
+                "{ \"head\": { \"vars\": [ \"property\", \"instances\" ] }, \"results\": { \"bindings\": [ " + rows + " ] } }");
 
-        Schema schema = run("incoming-empty", request);
+        Schema schema = run(unboundZeroRow ? "incoming-empty-unbound" : "incoming-empty", request);
 
         assertThat(propertyNames(schema)).containsExactlyInAnyOrderElementsOf(ALL);
         assertThat(discoveryMessages(schema)).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getEntity,
