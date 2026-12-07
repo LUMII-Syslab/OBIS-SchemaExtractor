@@ -12,6 +12,7 @@ public class QueryResultObject {
     private String localName;
     private String namespace;
     private String dataType;
+    private String language;
     private Boolean isLiteral;
 
 }

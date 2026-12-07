@@ -21,6 +21,7 @@ import org.apache.jena.query.*;
 import org.apache.jena.rdf.model.Literal;
 import org.apache.jena.rdf.model.RDFNode;
 import org.apache.jena.rdf.model.Resource;
+import org.apache.jena.riot.out.NodeFmtLib;
 
 import org.apache.jena.sparql.engine.http.QueryExceptionHTTP;
 import org.apache.jena.sparql.exec.http.QueryExecutionHTTP;
@@ -375,7 +376,12 @@ public class SparqlEndpointProcessor {
                 queryResultObject.setLocalName(literal.getString());
                 queryResultObject.setDataType(literal.getDatatypeURI());
                 queryResultObject.setIsLiteral(true);
-                if (StringUtils.isNotEmpty(queryResultObject.getDataType())) {
+                // a language tagged literal is written with its tag ("text"@en): the data type rdf:langString cannot be written in a query
+                String language = literal.getLanguage();
+                if (StringUtils.isNotEmpty(language)) {
+                    queryResultObject.setLanguage(language);
+                    queryResultObject.setFullName(NodeFmtLib.strNT(literal.asNode()));
+                } else if (StringUtils.isNotEmpty(queryResultObject.getDataType())) {
                     queryResultObject.setFullName("\"" + queryResultObject.getLocalName() + "\"^^<" + queryResultObject.getDataType() + ">");
                 }
             } else {
