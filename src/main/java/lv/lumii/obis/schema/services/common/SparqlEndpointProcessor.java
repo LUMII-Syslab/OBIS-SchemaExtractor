@@ -42,6 +42,7 @@ public class SparqlEndpointProcessor {
 
     private static final int RETRY_COUNT = 2;
     private static final int FAST_QUERY_RETRY_SECONDS = 15;
+    private static final long FAST_QUERY_RETRY_NANOS = Duration.ofSeconds(FAST_QUERY_RETRY_SECONDS).toNanos();
     private static final long HEALTH_CHECK_TIMEOUT_SECONDS = 120L;
     // 403 Forbidden (e.g. WAF on the query URL), 405 Method Not Allowed, 414 URI Too Long, 431 Request Header Fields Too Large.
     private static final Set<Integer> GET_REJECTION_STATUS_CODES = Set.of(403, 405, 414, 431);
@@ -317,6 +318,8 @@ public class SparqlEndpointProcessor {
         QueryResponse retried = requestData(request, queryName, sparqlQuery, sparqlQueryForLogging, queryType, timeout, nextAttempt, withRetry);
         // the shortest failed attempt of all attempts, also when the retry succeeded
         Long retriedFailedAttemptNanos = retried.getShortestFailedAttemptDurationNanos();
+        retried.setBothAttemptsFailedFast(retried.hasErrors() && failedAttemptNanos < FAST_QUERY_RETRY_NANOS
+                && retriedFailedAttemptNanos != null && retriedFailedAttemptNanos < FAST_QUERY_RETRY_NANOS);
         retried.setShortestFailedAttemptDurationNanos(retriedFailedAttemptNanos == null ? failedAttemptNanos : Math.min(failedAttemptNanos, retriedFailedAttemptNanos));
         if (retried.hasErrors() && switchMethod) {
             request.setPostRequest(originalPostMethod);

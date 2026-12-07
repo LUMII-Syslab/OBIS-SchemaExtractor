@@ -101,7 +101,8 @@ class SchemaExtractorPropertyDiscoveryCountsTest {
         if (listFails) {
             assertThat(outgoingCountQueries(NS + "Big")).containsExactly("-", "1000000", "100000", "10000", "3000", "1000", "VALUES -");
         } else {
-            assertThat(outgoingCountQueries(NS + "Big")).containsExactly("VALUES -", "VALUES 1000");
+            // the full class query with VALUES fails fast twice and is read once more without VALUES (it fails too)
+            assertThat(outgoingCountQueries(NS + "Big")).containsExactly("VALUES -", "-", "VALUES 1000");
         }
     }
 

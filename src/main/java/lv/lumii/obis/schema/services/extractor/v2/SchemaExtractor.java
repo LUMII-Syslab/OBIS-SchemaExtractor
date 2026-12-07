@@ -1616,8 +1616,9 @@ public class SchemaExtractor {
 
     /*
      * The property list expansion adds:
-     *   knownPropertyNames - first pass: the class based checks without a VALUES list also keep the links of the valid properties not in this set
-     *                        (the property list); classCoverage gets the class quality after these checks, classUnresolved the unresolved pairs of the class;
+     *   knownPropertyNames - first pass: the class based checks without a VALUES list (also the queries retried without it) also keep the links of the valid
+     *                        properties not in this set (the property list); classCoverage gets the class quality reached by these answers, classUnresolved
+     *                        the unresolved pairs of the class;
      *   firstPassPropertyCount - second pass, for the added properties: after the property based check, the class based checks of the first pass are reused
      *                        (classCoverage, not repeated), then the pairs are checked and the quality marks include the unresolved pairs of the first pass.
      */
@@ -1675,10 +1676,10 @@ public class SchemaExtractor {
         }
         String propertyValuesClause = (residualPropertiesOnly || !request.getIncludedProperties().isEmpty())
                 ? buildValuesClause(checkedProperties, SPARQL_QUERY_BINDING_NAME_PROPERTY) : StringUtils.EMPTY;
-        // the class based checks without VALUES cover all properties: in the property list expansion, they also find the properties not in the list
-        Set<String> discoveryKnownNames = propertyValuesClause.isEmpty() ? knownPropertyNames : null;
-        checkPropertiesByClass(schema, classes, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, discoveryKnownNames, request, direction);
-        recordClassSideCoverage(classes, discoveryKnownNames, classCoverage, direction);
+        // the class based checks without VALUES (also a query retried without its VALUES) cover all properties: in the property list expansion,
+        // they also find the properties not in the list, and classCoverage gets the class coverage they reach
+        checkPropertiesByClass(schema, classes, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, knownPropertyNames, classCoverage,
+                request, direction);
         if (classes.stream().allMatch(clazz -> getClassQuality(clazz, direction) == QUALITY_OK)) {
             properties.values().forEach(property -> setPropertyQuality(property, direction, QUALITY_OK));
             publishClassPropertyLinks(schema, properties, classes, emptyClassQueries, request, direction);
@@ -1689,9 +1690,8 @@ public class SchemaExtractor {
         Map<String, Integer> countsMarks = determineCountsMarks(classes, request, direction);
         if (properties.values().stream().anyMatch(property -> getPropertyQuality(property, direction) < QUALITY_OK
                 || countsMarks.getOrDefault(property.getPropertyName(), COUNTS_OK) < COUNTS_PARTIAL)) {
-            checkPropertiesByClassWithLimits(schema, classes, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, discoveryKnownNames,
-                    request, direction);
-            recordClassSideCoverage(classes, discoveryKnownNames, classCoverage, direction);
+            checkPropertiesByClassWithLimits(schema, classes, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, knownPropertyNames,
+                    classCoverage, request, direction);
         }
 
         // 4) individual class-property pairs
@@ -1708,18 +1708,12 @@ public class SchemaExtractor {
         publishClassPropertyLinks(schema, properties, classes, emptyClassQueries, request, direction);
     }
 
-    // The class quality after the class based checks without VALUES (7 - a full or complete instance based check, 5 - partly instance based,
-    // 4 - LIMIT or instance sample based) is the coverage of the class for any property; only in the property list expansion
-    private void recordClassSideCoverage(@Nonnull List<SchemaClass> classes, @Nullable Set<String> discoveryKnownNames,
-                                         @Nonnull Map<SchemaClass, Integer> classCoverage, @Nonnull LinkedClassType direction) {
-        if (discoveryKnownNames == null) {
-            return;
-        }
-        for (SchemaClass clazz : classes) {
-            int quality = getClassQuality(clazz, direction);
-            if (quality > 0) {
-                classCoverage.merge(clazz, quality, Math::max);
-            }
+    // The class quality reached by the answers of the class based checks without VALUES (7 - a full or complete instance based check, 5 - partly
+    // instance based, 4 - LIMIT or instance sample based) is the coverage of the class for any property; only in the property list expansion
+    private void recordUnrestrictedClassSideCoverage(@Nonnull SchemaClass clazz, int quality, @Nullable Set<String> knownPropertyNames,
+                                                     @Nonnull Map<SchemaClass, Integer> classCoverage) {
+        if (knownPropertyNames != null) {
+            classCoverage.merge(clazz, quality, Math::max);
         }
     }
 
@@ -1861,30 +1855,45 @@ public class SchemaExtractor {
     protected void checkPropertiesByClass(@Nonnull Schema schema, @Nonnull List<SchemaClass> classes, @Nonnull Set<String> checkedProperties,
                                           @Nonnull String propertyValuesClause, @Nonnull Map<SchemaClass, Boolean> classBlankInstances,
                                           @Nonnull Set<String> reportedClasses, @Nullable Set<String> knownPropertyNames,
-                                          @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
+                                          @Nonnull Map<SchemaClass, Integer> classCoverage, @Nonnull SchemaExtractorRequestDto request,
+                                          @Nonnull LinkedClassType direction) {
         logClassPropertyProcedure(request, direction == LinkedClassType.SOURCE ? "checkOutgoingPropertiesByClass" : "checkIncomingPropertiesByClass", null);
         for (SchemaClass clazz : classes) {
-            checkPropertiesForClass(schema, clazz, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, knownPropertyNames, request, direction);
+            checkPropertiesForClass(schema, clazz, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, knownPropertyNames, classCoverage,
+                    request, direction);
         }
     }
 
+    // knownPropertyNames - the property list expansion: an answer without the property VALUES clause also finds the properties not in the list
+    // and the class coverage it reaches is recorded in classCoverage
     protected void checkPropertiesForClass(@Nonnull Schema schema, @Nonnull SchemaClass clazz, @Nonnull Set<String> checkedProperties,
                                            @Nonnull String propertyValuesClause, @Nonnull Map<SchemaClass, Boolean> classBlankInstances,
                                            @Nonnull Set<String> reportedClasses, @Nullable Set<String> knownPropertyNames,
-                                           @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
+                                           @Nonnull Map<SchemaClass, Integer> classCoverage, @Nonnull SchemaExtractorRequestDto request,
+                                           @Nonnull LinkedClassType direction) {
         logClassPropertyProcedure(request, direction == LinkedClassType.SOURCE ? "checkOutgoingPropertiesForClass" : "checkIncomingPropertiesForClass", clazz.getFullName());
 
         // a) the full check with triple counts (or the counts of the property discovery from the full class)
-        Map<String, Long> counts = reusePropertyDiscoveryCounts(clazz, null, checkedProperties, knownPropertyNames, request, direction);
+        boolean unrestricted = propertyValuesClause.isEmpty();
+        Map<String, Long> counts = reusePropertyDiscoveryCounts(clazz, null, checkedProperties, unrestricted ? knownPropertyNames : null, request, direction);
         if (counts == null) {
             SparqlQueryBuilder queryBuilder = buildClassPropertiesQuery(selectClassPropertiesQuery(request, direction, false), clazz, propertyValuesClause, request);
-            counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, knownPropertyNames, request, true);
+            QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+            if (retryWithoutPropertyValues(queryBuilder, queryResponse, request)) {
+                queryBuilder = withoutPropertyValues(queryBuilder, request);
+                queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+            }
+            unrestricted = isUnrestrictedClassSideQuery(queryBuilder);
+            counts = readGroupedCounts(queryResponse, SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, unrestricted ? knownPropertyNames : null, request, true);
             if (counts == null) {
                 addExtractionMessage(schema, INFO, SchemaExtractorMessage.FunctionalityType.STRUCT, clazz.getFullName(), null, queryBuilder);
             }
         }
         if (counts != null) {
             counts.forEach((propertyName, count) -> addClassPropertyLink(clazz, propertyName, count, null, true, false, direction));
+            if (unrestricted) {
+                recordUnrestrictedClassSideCoverage(clazz, QUALITY_OK, knownPropertyNames, classCoverage);
+            }
             setClassQuality(clazz, direction, QUALITY_OK);
             return;
         }
@@ -1903,15 +1912,25 @@ public class SchemaExtractor {
             return;
         }
         Map<String, Long> instanceCounts = new HashMap<>();
+        Set<String> unrestrictedInstances = new HashSet<>();
         Set<String> coveredInstances = executeInstanceBatches(schema, buildClassPropertiesQuery(selectInstancePropertiesQuery(request, direction), clazz, propertyValuesClause, request),
                 instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, instanceCounts, clazz.getFullName(), reportedClasses,
                 "Retrieval of instance " + (direction == LinkedClassType.SOURCE ? "(outgoing)" : "incoming") + " properties not successful. "
-                        + "Instance-based options for determining the properties of an instance collection may be limited.", knownPropertyNames, request);
+                        + "Instance-based options for determining the properties of an instance collection may be limited.", knownPropertyNames,
+                unrestrictedInstances, request);
         boolean complete = coveredInstances.size() == instances.size();
-        // the counts found from a part of the instances do not replace the counts found before;
-        // their base is the number of successfully checked instances (also with empty answers)
-        Long countBase = complete ? null : (long) coveredInstances.size();
-        instanceCounts.forEach((propertyName, count) -> addClassPropertyLink(clazz, propertyName, count, countBase, complete, !complete, direction));
+        // the counts found from a part of the instances do not replace the counts found before; their base is the number of successfully checked
+        // instances (also with empty answers), for a property not in the list only those checked without the property VALUES clause
+        instanceCounts.forEach((propertyName, count) -> {
+            int covered = checkedProperties.contains(propertyName) ? coveredInstances.size() : unrestrictedInstances.size();
+            boolean exact = covered == instances.size();
+            addClassPropertyLink(clazz, propertyName, count, exact ? null : (long) covered, exact, !exact, direction);
+        });
+        if (instances.isEmpty() ? propertyValuesClause.isEmpty() : unrestrictedInstances.size() == instances.size()) {
+            recordUnrestrictedClassSideCoverage(clazz, QUALITY_OK, knownPropertyNames, classCoverage);
+        } else if (!unrestrictedInstances.isEmpty()) {
+            recordUnrestrictedClassSideCoverage(clazz, QUALITY_INSTANCE_BASED, knownPropertyNames, classCoverage);
+        }
         if (complete) {
             setClassQuality(clazz, direction, QUALITY_OK);
         } else if (!coveredInstances.isEmpty()) {
@@ -1922,19 +1941,23 @@ public class SchemaExtractor {
     protected void checkPropertiesByClassWithLimits(@Nonnull Schema schema, @Nonnull List<SchemaClass> classes, @Nonnull Set<String> checkedProperties,
                                                     @Nonnull String propertyValuesClause, @Nonnull Map<SchemaClass, Boolean> classBlankInstances,
                                                     @Nonnull Set<String> reportedClasses, @Nullable Set<String> knownPropertyNames,
-                                                    @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
+                                                    @Nonnull Map<SchemaClass, Integer> classCoverage, @Nonnull SchemaExtractorRequestDto request,
+                                                    @Nonnull LinkedClassType direction) {
         logClassPropertyProcedure(request, direction == LinkedClassType.SOURCE ? "checkOutgoingPropertiesByClassWithLimits" : "checkIncomingPropertiesByClassWithLimits", null);
         for (SchemaClass clazz : classes) {
             if (getClassQuality(clazz, direction) != QUALITY_OK) {
-                checkPropertiesForClassWithLimits(schema, clazz, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, knownPropertyNames, request, direction);
+                checkPropertiesForClassWithLimits(schema, clazz, checkedProperties, propertyValuesClause, classBlankInstances, reportedClasses, knownPropertyNames,
+                        classCoverage, request, direction);
             }
         }
     }
 
+    // knownPropertyNames, classCoverage - as in checkPropertiesForClass
     protected void checkPropertiesForClassWithLimits(@Nonnull Schema schema, @Nonnull SchemaClass clazz, @Nonnull Set<String> checkedProperties,
                                                      @Nonnull String propertyValuesClause, @Nonnull Map<SchemaClass, Boolean> classBlankInstances,
                                                      @Nonnull Set<String> reportedClasses, @Nullable Set<String> knownPropertyNames,
-                                                     @Nonnull SchemaExtractorRequestDto request, @Nonnull LinkedClassType direction) {
+                                                     @Nonnull Map<SchemaClass, Integer> classCoverage, @Nonnull SchemaExtractorRequestDto request,
+                                                     @Nonnull LinkedClassType direction) {
         logClassPropertyProcedure(request, direction == LinkedClassType.SOURCE ? "checkOutgoingPropertiesForClassWithLimits" : "checkIncomingPropertiesForClassWithLimits",
                 clazz.getFullName());
         Long classSize = getClassInstanceCount(clazz);
@@ -1948,11 +1971,18 @@ public class SchemaExtractor {
             if (classSize != null && limit > classSize) {
                 break;
             }
-            Map<String, Long> counts = reusePropertyDiscoveryCounts(clazz, limit, checkedProperties, knownPropertyNames, request, direction);
+            boolean unrestricted = propertyValuesClause.isEmpty();
+            Map<String, Long> counts = reusePropertyDiscoveryCounts(clazz, limit, checkedProperties, unrestricted ? knownPropertyNames : null, request, direction);
             if (counts == null) {
                 SparqlQueryBuilder queryBuilder = buildClassPropertiesQuery(selectClassPropertiesQuery(request, direction, true), clazz, propertyValuesClause, request)
                         .withContextParam(SPARQL_QUERY_BINDING_NAME_LIMIT, limit.toString());
-                counts = readGroupedCounts(sparqlEndpointProcessor.read(request, queryBuilder), SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, knownPropertyNames, request, true);
+                QueryResponse queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+                if (retryWithoutPropertyValues(queryBuilder, queryResponse, request)) {
+                    queryBuilder = withoutPropertyValues(queryBuilder, request);
+                    queryResponse = sparqlEndpointProcessor.read(request, queryBuilder);
+                }
+                unrestricted = isUnrestrictedClassSideQuery(queryBuilder);
+                counts = readGroupedCounts(queryResponse, SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, unrestricted ? knownPropertyNames : null, request, true);
                 if (counts == null) {
                     // only a failure of the first LIMIT query is reported
                     if (successfulLimit == null) {
@@ -1960,6 +1990,9 @@ public class SchemaExtractor {
                     }
                     break;
                 }
+            }
+            if (unrestricted) {
+                recordUnrestrictedClassSideCoverage(clazz, QUALITY_LIMIT_BASED, knownPropertyNames, classCoverage);
             }
             counts.forEach((propertyName, count) -> limitCounts.put(propertyName, new TripleCount(count, limit)));
             successfulLimit = limit;
@@ -1978,13 +2011,25 @@ public class SchemaExtractor {
             return;
         }
         Map<String, Long> instanceCounts = new HashMap<>();
+        Set<String> unrestrictedInstances = new HashSet<>();
         Set<String> coveredInstances = executeInstanceBatches(schema, buildClassPropertiesQuery(selectInstancePropertiesQuery(request, direction), clazz, propertyValuesClause, request),
-                instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, instanceCounts, clazz.getFullName(), reportedClasses, null, knownPropertyNames, request);
+                instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, checkedProperties, instanceCounts, clazz.getFullName(), reportedClasses, null, knownPropertyNames,
+                unrestrictedInstances, request);
         // the counts are used if the sample is large enough (at least 500 instances or at least 50% of the class) and at least 50% of it is covered
+        // (for a property not in the list, covered by the answers without the property VALUES clause)
         boolean enoughInstances = instances.size() >= 500 || (classSize != null && instances.size() * 2L >= classSize);
         boolean countsUsable = enoughInstances && coveredInstances.size() * 2L >= instances.size();
+        boolean unrestrictedCountsUsable = enoughInstances && unrestrictedInstances.size() * 2L >= instances.size();
         Long countBase = countsUsable ? (long) coveredInstances.size() : null;
-        instanceCounts.forEach((propertyName, count) -> addClassPropertyLink(clazz, propertyName, countsUsable ? count : null, countBase, false, true, direction));
+        instanceCounts.forEach((propertyName, count) -> {
+            boolean listed = checkedProperties.contains(propertyName);
+            boolean usable = listed ? countsUsable : unrestrictedCountsUsable;
+            long covered = listed ? coveredInstances.size() : unrestrictedInstances.size();
+            addClassPropertyLink(clazz, propertyName, usable ? count : null, usable ? covered : null, false, true, direction);
+        });
+        if (unrestrictedCountsUsable) {
+            recordUnrestrictedClassSideCoverage(clazz, QUALITY_LIMIT_BASED, knownPropertyNames, classCoverage);
+        }
         if (countsUsable) {
             // the failed first LIMIT query is replaced by the sample
             if (firstLimitFailure != null) {
@@ -2206,20 +2251,33 @@ public class SchemaExtractor {
 
     // Runs the query for all instances and, if it fails, for parts of 100, 10 and 1 instances (only the failed parts are split).
     // Returns the instances covered by the successful (also empty) responses; the counts are summed up by the key value.
+    // unrestrictedInstances - the class based check: a batch query with the property VALUES clause can be retried without it (see retryWithoutPropertyValues),
+    // the instances covered by the answers without the clause are added; the properties not in the list (knownPropertyNames) are accepted only from these answers
     @Nonnull
     private Set<String> executeInstanceBatches(@Nonnull Schema schema, @Nonnull SparqlQueryBuilder queryBuilder, @Nonnull List<String> instances,
                                                @Nonnull String keyBinding, @Nonnull Set<String> acceptedKeys, @Nonnull Map<String, Long> counts,
                                                @Nonnull String entity, @Nonnull Set<String> reportedEntities, @Nullable String failureText,
-                                               @Nullable Set<String> knownPropertyNames, @Nonnull SchemaExtractorRequestDto request) {
+                                               @Nullable Set<String> knownPropertyNames, @Nullable Set<String> unrestrictedInstances,
+                                               @Nonnull SchemaExtractorRequestDto request) {
         Set<String> coveredInstances = new HashSet<>();
         if (instances.isEmpty()) {
             return coveredInstances;
         }
         SparqlQueryBuilder batchQueryBuilder = withInstanceBindings(request, queryBuilder, instances);
-        Map<String, Long> batchCounts = readGroupedCounts(sparqlEndpointProcessor.read(request, batchQueryBuilder), keyBinding, acceptedKeys, knownPropertyNames, request, true);
+        QueryResponse batchResponse = sparqlEndpointProcessor.read(request, batchQueryBuilder);
+        if (unrestrictedInstances != null && retryWithoutPropertyValues(batchQueryBuilder, batchResponse, request)) {
+            batchQueryBuilder = withInstanceBindings(request, withoutPropertyValues(queryBuilder, request), instances);
+            batchResponse = sparqlEndpointProcessor.read(request, batchQueryBuilder);
+        }
+        boolean unrestricted = unrestrictedInstances != null && isUnrestrictedClassSideQuery(batchQueryBuilder);
+        Map<String, Long> batchCounts = readGroupedCounts(batchResponse, keyBinding, acceptedKeys,
+                unrestrictedInstances == null || unrestricted ? knownPropertyNames : null, request, true);
         if (batchCounts != null) {
             batchCounts.forEach((key, count) -> counts.merge(key, count, Long::sum));
             coveredInstances.addAll(instances);
+            if (unrestricted) {
+                unrestrictedInstances.addAll(instances);
+            }
             return coveredInstances;
         }
         if (instances.size() == 1) {
@@ -2229,7 +2287,8 @@ public class SchemaExtractor {
         }
         int partSize = instances.size() > 100 ? 100 : (instances.size() > 10 ? 10 : 1);
         for (List<String> part : Lists.partition(instances, partSize)) {
-            coveredInstances.addAll(executeInstanceBatches(schema, queryBuilder, part, keyBinding, acceptedKeys, counts, entity, reportedEntities, failureText, knownPropertyNames, request));
+            coveredInstances.addAll(executeInstanceBatches(schema, queryBuilder, part, keyBinding, acceptedKeys, counts, entity, reportedEntities, failureText, knownPropertyNames,
+                    unrestrictedInstances, request));
         }
         return coveredInstances;
     }
@@ -2672,6 +2731,27 @@ public class SchemaExtractor {
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_SOURCE_FULL, clazz.getFullName(), clazz.getIsLiteral())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_CLASS_TARGET_FULL, clazz.getFullName(), clazz.getIsLiteral())
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_VALUES, propertyValuesClause);
+    }
+
+    // A class centered query restricted by the property VALUES clause of the not handled properties (not by the included properties) is retried without
+    // the clause, if the query and its retry both failed fast (e.g. the endpoint does not accept the clause)
+    private boolean retryWithoutPropertyValues(@Nonnull SparqlQueryBuilder queryBuilder, @Nonnull QueryResponse queryResponse, @Nonnull SchemaExtractorRequestDto request) {
+        String propertyValuesClause = queryBuilder.getContextMap().get(SPARQL_QUERY_BINDING_NAME_VALUES);
+        return queryResponse.isBothAttemptsFailedFast() && request.getIncludedProperties().isEmpty() && StringUtils.isNotEmpty(propertyValuesClause)
+                && StringUtils.contains(queryBuilder.getQueryString(), propertyValuesClause);
+    }
+
+    // The same class centered query without the property VALUES clause (a new builder, the given one can be reused for other instance batches)
+    @Nonnull
+    private SparqlQueryBuilder withoutPropertyValues(@Nonnull SparqlQueryBuilder queryBuilder, @Nonnull SchemaExtractorRequestDto request) {
+        SchemaExtractorQueries query = SchemaExtractorQueries.valueOf(queryBuilder.getQueryName());
+        SparqlQueryBuilder unrestrictedQueryBuilder = new SparqlQueryBuilder(request.getQueries().get(query.name()), query);
+        unrestrictedQueryBuilder.getContextMap().putAll(queryBuilder.getContextMap());
+        return unrestrictedQueryBuilder.withContextParam(SPARQL_QUERY_BINDING_NAME_VALUES, StringUtils.EMPTY);
+    }
+
+    private boolean isUnrestrictedClassSideQuery(@Nonnull SparqlQueryBuilder queryBuilder) {
+        return StringUtils.isEmpty(queryBuilder.getContextMap().get(SPARQL_QUERY_BINDING_NAME_VALUES));
     }
 
     @Nonnull
@@ -4190,7 +4270,7 @@ public class SchemaExtractor {
                 .withContextParam(SPARQL_QUERY_BINDING_NAME_VALUES, request.getIncludedProperties().isEmpty()
                         ? StringUtils.EMPTY : buildValuesClause(properties.keySet(), SPARQL_QUERY_BINDING_NAME_PROPERTY));
         return executeInstanceBatches(schema, queryBuilder, instances, SPARQL_QUERY_BINDING_NAME_PROPERTY, otherProperties, instanceCounts,
-                property.getPropertyName(), reportedProperties, message, knownPropertyNames, request);
+                property.getPropertyName(), reportedProperties, message, knownPropertyNames, null, request);
     }
 
     // The instances of the reference population: the subjects (outgoing) or the objects (incoming, followers) of P; the literal objects are excluded
