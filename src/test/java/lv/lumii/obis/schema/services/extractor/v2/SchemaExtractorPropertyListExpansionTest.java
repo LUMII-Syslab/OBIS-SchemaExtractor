@@ -176,6 +176,36 @@ class SchemaExtractorPropertyListExpansionTest {
         assertThat(clazz(schema, "B").getOutgoingPropertiesOK()).isEqualTo(7);
     }
 
+    // the console shows the discovery rounds: the listed properties, then the properties found by them (extra: hidden, extra),
+    // then the properties found by those (extra(2): deep); the procedures of the second class-to-property pass have the prefix "Extra CP analysis: "
+    // (the first pass resolves every class-property pair by the property based check, so it has no individual pair checks)
+    @Test
+    void consoleShowsTheDiscoveryRoundsAndTheSecondClassPass() {
+        listOnly();
+        SchemaExtractorRequestDto request = request(true);
+        request.setCheckClassPropertyRelationsForNewProperties(true);
+
+        List<String> lines;
+        try (ExtractorConsoleCapture console = new ExtractorConsoleCapture()) {
+            run("console-rounds", request);
+            lines = console.lines();
+        }
+
+        List<String> expected = new ArrayList<>();
+        for (int position = 1; position <= LISTED.size(); position++) {
+            expected.add("test - determinePropertyFollowers " + position + " of " + LISTED.size());
+        }
+        expected.addAll(List.of("test - determinePropertyFollowers extra 1 of 2", "test - determinePropertyFollowers extra 2 of 2",
+                "test - determinePropertyFollowers extra(2) 1 of 1"));
+        assertThat(lines).filteredOn(line -> line.startsWith("test - determinePropertyFollowers "))
+                .extracting(line -> line.substring(0, line.indexOf(" ["))).containsExactlyElementsOf(expected);
+        assertThat(lines).contains("test - determinePropertyOutgoingProperties extra(2) 1 of 1 [" + NS + "deep]",
+                "test - determinePropertyIncomingProperties extra(2) 1 of 1 [" + NS + "deep]");
+        assertThat(lines).filteredOn(line -> line.contains("directSourceClassCheckForProperties") || line.contains("checkIndividualClassToPropertyPairs"))
+                .containsExactly("test - directSourceClassCheckForProperties",
+                        "test - Extra CP analysis: directSourceClassCheckForProperties", "test - Extra CP analysis: checkIndividualClassToPropertyPairs");
+    }
+
     // a property list from the request is not expanded
     @Test
     void includedPropertiesAreNotExpanded() {

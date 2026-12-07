@@ -26,8 +26,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Predicate;
+import java.util.stream.IntStream;
 
 import static lv.lumii.obis.schema.services.extractor.dto.SchemaExtractorMessage.MessageLevel.*;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -339,6 +341,73 @@ class SchemaExtractorPropertyRelationChecksTest {
             assertThat(link(property(schema, "m"), INCOMING, "q")).isEqualTo(link("q", null, null));
             assertThat(incomingPairCounts("m", "q")).isEmpty();
         }
+    }
+
+    // the console shows the position of every reference property in the discovery ("N of M"), the start of every pair completion and,
+    // after every 10 individual pair checks, their number and total; the total is the number of the checks made
+    @Test
+    void consoleShowsTheProgressOfTheDiscoveryAndOfThePairChecks() {
+        // no relation discovery query and no instance query works: all pairs of the properties with objects (subjects) are checked
+        endpoint.failWhen(query -> query.contains("?p2"));
+        endpoint.failWhen(SchemaExtractorPropertyRelationChecksTest::isInstanceQuery);
+        SchemaExtractorRequestDto request = request();
+        request.setPropertyPropertyLinkCheckBackupMode(SchemaExtractorRequestDto.PropertyRelationsCheckMode.limitsPlusSimple);
+
+        Schema schema;
+        List<String> lines;
+        try (ExtractorConsoleCapture console = new ExtractorConsoleCapture()) {
+            schema = run("console-progress", request);
+            lines = console.lines();
+        }
+
+        int total = schema.getProperties().size();
+        for (String procedure : List.of("OutgoingProperties", "IncomingProperties", "Followers")) {
+            assertThat(lines).filteredOn(line -> line.startsWith("test - determineProperty" + procedure + " ")).as(procedure)
+                    .extracting(line -> line.substring(0, line.indexOf(" [")))
+                    .containsExactlyElementsOf(IntStream.rangeClosed(1, total).mapToObj(position -> "test - determineProperty" + procedure + " " + position + " of " + total).toList());
+        }
+        assertThat(lines).filteredOn(line -> line.startsWith("test - Starting "))
+                .containsExactly("test - Starting outgoing pair completion", "test - Starting incoming pair completion", "test - Starting following pair completion");
+        assertPairCheckProgress(lines, List.of("outgoing", "incoming", "following"));
+    }
+
+    // the outgoing full and instance queries fail, the LIMIT based discovery works: the links found by it (mirrored to the other property)
+    // are not checked again, the progress total is the number of the remaining checks
+    @Test
+    void pairCheckProgressTotalLeavesOutTheLinksOfTheLimitBasedDiscovery() {
+        endpoint.failWhen(query -> query.contains("?p2") && (query.contains("?x <" + NS) || query.contains("?x <" + RDF.type.getURI())) && !query.contains("LIMIT"));
+        endpoint.failWhen(SchemaExtractorPropertyRelationChecksTest::isOutgoingInstanceQuery);
+        SchemaExtractorRequestDto request = request();
+        request.setPropertyPropertyLinkCheckBackupMode(SchemaExtractorRequestDto.PropertyRelationsCheckMode.limitsPlusSimple);
+
+        List<String> lines;
+        try (ExtractorConsoleCapture console = new ExtractorConsoleCapture()) {
+            run("console-progress-limits", request);
+            lines = console.lines();
+        }
+
+        assertPairCheckProgress(lines, List.of("outgoing"));
+    }
+
+    // the progress lines of the individual pair checks of each direction: after every 10 checks, with the number of the checks made as the total;
+    // the given directions have at least 10 checks
+    private void assertPairCheckProgress(List<String> lines, List<String> directions) {
+        // all pair checks, also of rdf:type with itself
+        List<String> pairChecks = endpoint.getExecutedQueries().stream().filter(query -> query.startsWith("SELECT * WHERE {") && query.endsWith("LIMIT 1")).toList();
+        Map<String, Long> checks = Map.of(
+                "outgoing", pairChecks.stream().filter(query -> query.startsWith("SELECT * WHERE { ?x <")).count(),
+                "following", pairChecks.stream().filter(query -> query.contains("?x. ?x <")).count(),
+                "incoming", pairChecks.stream().filter(query -> query.startsWith("SELECT * WHERE { [] <") && !query.contains("?x. ?x <")).count());
+        checks.forEach((direction, count) -> {
+            if (directions.contains(direction)) {
+                assertThat(count).as(direction).isGreaterThanOrEqualTo(10);
+            }
+            List<String> expected = new ArrayList<>();
+            for (long checked = 10; checked <= count; checked += 10) {
+                expected.add("test - " + checked + " of " + count + " " + direction + " pairs checking done");
+            }
+            assertThat(lines).filteredOn(line -> line.endsWith(" " + direction + " pairs checking done")).as(direction).containsExactlyElementsOf(expected);
+        });
     }
 
     @Test
