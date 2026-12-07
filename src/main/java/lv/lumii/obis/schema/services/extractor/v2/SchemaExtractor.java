@@ -4081,8 +4081,8 @@ public class SchemaExtractor {
      * Common subjects / objects: a pair is resolved once for both properties - by a link of either property, a complete relation set of either property,
      * or an individual existence check; the self pair (P, P) is established by a known non-empty population. Followers: P -> Q and Q -> P are separate pairs.
      * limits leaves the unresolved pairs unresolved; limitsPlusSimple checks their existence; limitsPlus also counts the newly found pairs.
-     * Quality: 7 - no unresolved pairs; 4 / 3 - a LIMIT or sample based (or better) discovery with some outside pairs resolved / not resolved by
-     * the individual checks; otherwise 2/1/0 by the share of the unresolved pairs; a better discovery quality is kept.
+     * Quality: 7 - no unresolved pairs; 4 / 3 - a LIMIT or sample based (or better) discovery and the remaining pairs tried by the individual checks
+     * (limitsPlusSimple, limitsPlus) / not tried (limits); otherwise 2/1/0 by the share of the unresolved pairs; a better discovery quality is kept.
      */
     protected void checkPropertyRelationPairs(@Nonnull Schema schema, @Nonnull Map<String, SchemaExtractorPropertyNodeInfo> properties,
                                               @Nonnull SchemaExtractorRequestDto request, @Nonnull SchemaExtractorPropertyRelatedPropertyInfo.LinkType linkType) {
@@ -4096,8 +4096,6 @@ public class SchemaExtractor {
             links.put(propertyName, propertyLinks);
         });
         Map<String, Integer> unresolvedPairs = new HashMap<>();
-        // the incomplete properties with at least one pair resolved by the other property or by an individual check
-        Set<String> outsideResolved = new HashSet<>();
 
         if (symmetric) {
             for (SchemaExtractorPropertyNodeInfo property : properties.values()) {
@@ -4105,14 +4103,12 @@ public class SchemaExtractor {
                 if (getPropertyRelationQuality(property, linkType) != QUALITY_OK && isPropertyRelationPopulationNonEmpty(property, linkType)
                         && !propertyLinks.containsKey(property.getPropertyName())) {
                     addPropertyRelationLink(propertyLinks, property.getPropertyName(), null, null, false, linkType);
-                    outsideResolved.add(property.getPropertyName());
                 }
                 // a link of P to Q is also a link of Q to P
                 for (String otherProperty : new ArrayList<>(propertyLinks.keySet())) {
                     Map<String, SchemaExtractorPropertyRelatedPropertyInfo> otherLinks = links.get(otherProperty);
                     if (otherLinks != null && !otherLinks.containsKey(property.getPropertyName())) {
                         addPropertyRelationLink(otherLinks, property.getPropertyName(), null, null, false, linkType);
-                        outsideResolved.add(otherProperty);
                     }
                 }
             }
@@ -4144,12 +4140,6 @@ public class SchemaExtractor {
                     boolean otherComplete = symmetric && getPropertyRelationQuality(otherProperty, linkType) == QUALITY_OK;
                     if (propertyComplete || otherComplete) {
                         // the pair is answered by the complete relation set of P or Q
-                        if (!propertyComplete) {
-                            outsideResolved.add(property.getPropertyName());
-                        }
-                        if (symmetric && !otherComplete) {
-                            outsideResolved.add(otherProperty.getPropertyName());
-                        }
                         continue;
                     }
                     SparqlQueryBuilder queryBuilder = buildPropertyRelationPairQuery(getPropertyRelationCheckQuery(property, otherProperty, linkType),
@@ -4162,10 +4152,6 @@ public class SchemaExtractor {
                         }
                         addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT_PP, property.getPropertyName(), otherProperty.getPropertyName(), queryBuilder);
                         continue;
-                    }
-                    outsideResolved.add(property.getPropertyName());
-                    if (symmetric) {
-                        outsideResolved.add(otherProperty.getPropertyName());
                     }
                     if (queryResponse.getResults().isEmpty()) {
                         continue;
@@ -4187,8 +4173,7 @@ public class SchemaExtractor {
             if (unresolved == 0) {
                 quality = QUALITY_OK;
             } else if (discoveryQuality >= QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED) {
-                quality = outsideResolved.contains(propertyName) && mode != SchemaExtractorRequestDto.PropertyRelationsCheckMode.limits
-                        ? QUALITY_LIMIT_BASED : QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED;
+                quality = mode != SchemaExtractorRequestDto.PropertyRelationsCheckMode.limits ? QUALITY_LIMIT_BASED : QUALITY_LIMIT_BASED_OUTSIDE_SKIPPED;
             } else {
                 quality = classPropertyFailureQuality(unresolved, properties.size());
             }

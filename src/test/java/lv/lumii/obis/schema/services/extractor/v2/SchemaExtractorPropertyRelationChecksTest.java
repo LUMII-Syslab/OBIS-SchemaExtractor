@@ -153,6 +153,25 @@ class SchemaExtractorPropertyRelationChecksTest {
         }
     }
 
+    @ParameterizedTest
+    @EnumSource(value = SchemaExtractorRequestDto.PropertyRelationsCheckMode.class)
+    void limitBasedPropertyWithAllOutsidePairsFailedGetsFourAfterThePairChecks(SchemaExtractorRequestDto.PropertyRelationsCheckMode mode) {
+        // the outgoing full and instance queries of every property fail, big has its LIMIT 1000 discovery (3); every pair check with big fails,
+        // so no pair of big outside its discovery is resolved
+        endpoint.failWhen(query -> query.contains("?p2") && (query.contains("?x <" + NS) || query.contains("?x <" + RDF.type.getURI())) && !query.contains("LIMIT"));
+        endpoint.failWhen(SchemaExtractorPropertyRelationChecksTest::isOutgoingInstanceQuery);
+        endpoint.failWhen(query -> isPairCheck(query) && query.contains(iri("big")));
+        SchemaExtractorRequestDto request = request();
+        request.setPropertyPropertyLinkCheckBackupMode(mode);
+
+        Schema schema = run("limits-pairs-failed-" + mode, request);
+
+        assertThat(property(schema, "big").getOutgoingLimit()).isEqualTo(1000L);
+        assertThat(endpoint.getExecutedQueries()).anyMatch(query -> mode == SchemaExtractorRequestDto.PropertyRelationsCheckMode.limits || isPairCheck(query) && query.contains(iri("big")));
+        // the remaining pairs were tried (limitsPlusSimple, limitsPlus): 4; not tried (limits): 3
+        assertThat(quality(property(schema, "big"), OUTGOING)).isEqualTo(mode == SchemaExtractorRequestDto.PropertyRelationsCheckMode.limits ? 3 : 4);
+    }
+
     @Test
     void failedLimitQueriesAreReplacedByIriInstanceSample() {
         endpoint.failWhen(query -> query.contains("?p2") && query.contains("?x " + iri("big") + " []"));
