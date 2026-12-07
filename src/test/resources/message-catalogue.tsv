@@ -73,7 +73,7 @@ FIND_CLASS_INSTANCES	NOTE	STRUCT_INSTANCE	Class sample enumeration not successfu
 FIND_CLASS_INSTANCES	NOTE	STRUCT_INSTANCE	Small class enumeration not successful. The instance-based fallback can not be used.
 FIND_CLASSES	ERROR	STRUCT	Reading classes without instance counts not successful
 FIND_CLASSES	INFO	STRUCT	Reading classes without instance count (as a cross-check) not successful
-FIND_CLASSES	NOTE	STRUCT	Found N more classes than FIND_CLASSES_WITH_INSTANCE_COUNT
+FIND_CLASSES	NOTE	STRUCT	Found more classes than FIND_CLASSES_WITH_INSTANCE_COUNT
 FIND_CLASSES_FOR_SINGLE_INSTANCE	NOTE	STRUCT_INSTANCE	
 FIND_CLASSES_FOR_SINGLE_INSTANCE_DISTINCT	NOTE	STRUCT_INSTANCE	
 FIND_CLASSES_WITH_INSTANCE_COUNT	WARNING	STRUCT	Reading classes with instance counts not successful
@@ -83,10 +83,10 @@ FIND_CLOSED_SOURCE_FOR_PROPERTY	NOTE	CLOSED_SOURCE_TARGET
 FIND_CLOSED_SOURCE_FOR_PROPERTY_AND_CLASS	NOTE	CLOSED_SOURCE_TARGET	
 FIND_CLOSED_TARGET_FOR_PROPERTY	NOTE	CLOSED_SOURCE_TARGET	
 FIND_CLOSED_TARGET_FOR_PROPERTY_AND_CLASS	NOTE	CLOSED_SOURCE_TARGET	
-FIND_INCOMING_PROPERTIES_FOR_CLASS	MESSAGE	STRUCT	Incoming properties for the class were checked using a limited sample (LIMIT N).
+FIND_INCOMING_PROPERTIES_FOR_CLASS	MESSAGE	STRUCT	Incoming properties for the class were checked using a limited sample.
 FIND_INCOMING_PROPERTIES_FOR_CLASS	NOTE	STRUCT	Empty results found. Context: property retrieval via classes
 FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT	MESSAGE	STRUCT	Incoming properties for the class could not be determined.
-FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT	MESSAGE	STRUCT	Incoming properties for the class were checked using a limited sample (LIMIT N).
+FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT	MESSAGE	STRUCT	Incoming properties for the class were checked using a limited sample.
 FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT	NOTE	STRUCT	Empty results found. Context: property retrieval via classes
 FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS	INFO	STRUCT	
 FIND_INCOMING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS	NOTE	STRUCT	Empty results found. Context: property retrieval via classes
@@ -125,12 +125,12 @@ FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_WITH_LIMITS_DISTINCT	MESSAGE	STRU
 FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_WITH_LIMITS_DISTINCT	MESSAGE	STRUCT	Empty results found. Context: property retrieval via classes
 FIND_OUTGOING_PROPERTY_TRIPLE_COUNTS_FOR_CLASS_WITH_LIMITS_DISTINCT	NOTE	STRUCT	
 FIND_PROPERTIES	INFO	STRUCT	Cross-check reading properties without triple count not successful
-FIND_PROPERTIES	NOTE	STRUCT	Found N more properties than FIND_PROPERTIES_WITH_TRIPLE_COUNT
+FIND_PROPERTIES	NOTE	STRUCT	Found more properties than FIND_PROPERTIES_WITH_TRIPLE_COUNT
 FIND_PROPERTIES	WARNING	STRUCT	Reading properties without triple counts not successful
 FIND_PROPERTIES_FOR_CLASS	MESSAGE	STRUCT	Empty results found. Context: property retrieval via classes
-FIND_PROPERTIES_FOR_CLASS	MESSAGE	STRUCT	Outgoing properties for the class were checked using a limited sample (LIMIT N).
+FIND_PROPERTIES_FOR_CLASS	MESSAGE	STRUCT	Outgoing properties for the class were checked using a limited sample.
 FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT	MESSAGE	STRUCT	Empty results found. Context: property retrieval via classes
-FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT	MESSAGE	STRUCT	Outgoing properties for the class were checked using a limited sample (LIMIT N).
+FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT	MESSAGE	STRUCT	Outgoing properties for the class were checked using a limited sample.
 FIND_PROPERTIES_FOR_CLASS_WITH_LIMIT	WARNING	STRUCT	Outgoing properties for the class could not be determined.
 FIND_PROPERTIES_WITH_TRIPLE_COUNT	WARNING	STRUCT	
 FIND_PROPERTIES_WITH_TRIPLE_COUNT_DISTINCT	INFO	DISTINCT	

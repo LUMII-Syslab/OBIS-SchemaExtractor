@@ -95,10 +95,11 @@ class SchemaExtractorPropertyDiscoveryTest {
         assertThat(propertyNames(schema)).containsExactlyInAnyOrderElementsOf(ALL);
         assertThat(outgoingQueries(NS + "A")).containsExactly("count -", "names -", "count 1000000", "names 1000000");
         assertThat(discoveryMessages(schema)).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getEntity,
-                        SchemaExtractorMessage::getQueryName, message -> limit(message.getQuery()), SchemaExtractorMessage::getMessage)
+                        SchemaExtractorMessage::getQueryName, message -> limit(message.getQuery()), SchemaExtractorMessage::getMessage,
+                        SchemaExtractorMessage::getExtra)
                 .containsExactlyInAnyOrder(
-                        tuple(MESSAGE, NS + "A", "FIND_PROPERTIES_FOR_CLASS", null, "Outgoing properties for the class were checked using a limited sample (LIMIT 1000000)."),
-                        tuple(MESSAGE, NS + "B", "FIND_PROPERTIES_FOR_CLASS", null, "Outgoing properties for the class were checked using a limited sample (LIMIT 1000000)."));
+                        tuple(MESSAGE, NS + "A", "FIND_PROPERTIES_FOR_CLASS", null, "Outgoing properties for the class were checked using a limited sample.", "limit=1000000"),
+                        tuple(MESSAGE, NS + "B", "FIND_PROPERTIES_FOR_CLASS", null, "Outgoing properties for the class were checked using a limited sample.", "limit=1000000"));
     }
 
     // the queries with counts fail: the queries without counts of the same scope are used, without a message
@@ -142,10 +143,11 @@ class SchemaExtractorPropertyDiscoveryTest {
         assertThat(propertyNames(schema)).containsExactlyInAnyOrderElementsOf(ALL);
         assertThat(incomingQueries(NS + "A")).containsExactly("count -", "names -", "count 1000000", "names 1000000");
         assertThat(discoveryMessages(schema)).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getEntity,
-                        SchemaExtractorMessage::getQueryName, message -> limit(message.getQuery()), SchemaExtractorMessage::getMessage)
+                        SchemaExtractorMessage::getQueryName, message -> limit(message.getQuery()), SchemaExtractorMessage::getMessage,
+                        SchemaExtractorMessage::getExtra)
                 .containsExactlyInAnyOrder(
-                        tuple(MESSAGE, NS + "A", "FIND_INCOMING_PROPERTIES_FOR_CLASS", null, "Incoming properties for the class were checked using a limited sample (LIMIT 1000000)."),
-                        tuple(MESSAGE, NS + "B", "FIND_INCOMING_PROPERTIES_FOR_CLASS", null, "Incoming properties for the class were checked using a limited sample (LIMIT 1000000)."));
+                        tuple(MESSAGE, NS + "A", "FIND_INCOMING_PROPERTIES_FOR_CLASS", null, "Incoming properties for the class were checked using a limited sample.", "limit=1000000"),
+                        tuple(MESSAGE, NS + "B", "FIND_INCOMING_PROPERTIES_FOR_CLASS", null, "Incoming properties for the class were checked using a limited sample.", "limit=1000000"));
     }
 
     // the limits above 1000 fail too: the MESSAGE names the smallest failed query (LIMIT 3000) and the text the working limit
@@ -161,10 +163,11 @@ class SchemaExtractorPropertyDiscoveryTest {
         assertThat(incomingQueries(NS + "A")).filteredOn(query -> query.startsWith("names")).containsExactly(
                 "names -", "names 1000000", "names 100000", "names 10000", "names 3000", "names 1000");
         assertThat(discoveryMessages(schema)).extracting(SchemaExtractorMessage::getMessageLevel, SchemaExtractorMessage::getEntity,
-                        SchemaExtractorMessage::getQueryName, message -> limit(message.getQuery()), SchemaExtractorMessage::getMessage)
+                        SchemaExtractorMessage::getQueryName, message -> limit(message.getQuery()), SchemaExtractorMessage::getMessage,
+                        SchemaExtractorMessage::getExtra)
                 .containsExactlyInAnyOrder(
-                        tuple(MESSAGE, NS + "A", "FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT", "3000", "Incoming properties for the class were checked using a limited sample (LIMIT 1000)."),
-                        tuple(MESSAGE, NS + "B", "FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT", "3000", "Incoming properties for the class were checked using a limited sample (LIMIT 1000)."));
+                        tuple(MESSAGE, NS + "A", "FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT", "3000", "Incoming properties for the class were checked using a limited sample.", "limit=1000"),
+                        tuple(MESSAGE, NS + "B", "FIND_INCOMING_PROPERTIES_FOR_CLASS_WITH_LIMIT", "3000", "Incoming properties for the class were checked using a limited sample.", "limit=1000"));
     }
 
     // every incoming query fails: a MESSAGE names the LIMIT 1000 query; "in" is not found, the outgoing properties are

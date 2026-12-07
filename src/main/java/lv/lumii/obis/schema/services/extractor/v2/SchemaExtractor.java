@@ -477,7 +477,8 @@ public class SchemaExtractor {
             if (classesFromSimpleQuery > 0) {
                 addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT,
                         null, null, queryBuilder,
-                        "Found " + classesFromSimpleQuery + " more classes than FIND_CLASSES_WITH_INSTANCE_COUNT");
+                        "Found more classes than FIND_CLASSES_WITH_INSTANCE_COUNT")
+                        .setExtra("count=" + classesFromSimpleQuery);
                 log.info(request.getCorrelationId() + String.format(" - FIND_CLASSES found %d more classes than FIND_CLASSES_WITH_INSTANCE_COUNT for classification property %s", classesFromSimpleQuery, classificationProperty));
             }
             log.info(request.getCorrelationId() + String.format(" - found total %d classes with classification property %s", classesCountFromStatisticsQuery + classesFromSimpleQuery, classificationProperty));
@@ -739,7 +740,8 @@ public class SchemaExtractor {
             if (propertiesFromSimpleQuery > 0) {
                 addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT,
                         null, null, queryBuilder,
-                        "Found " + propertiesFromSimpleQuery + " more properties than FIND_PROPERTIES_WITH_TRIPLE_COUNT");
+                        "Found more properties than FIND_PROPERTIES_WITH_TRIPLE_COUNT")
+                        .setExtra("count=" + propertiesFromSimpleQuery);
                 log.info(request.getCorrelationId() + String.format(" - FIND_PROPERTIES found %d more properties than FIND_PROPERTIES_WITH_TRIPLE_COUNT", propertiesFromSimpleQuery));
             }
         }
@@ -801,7 +803,9 @@ public class SchemaExtractor {
             }
             if (failedQueryBuilder != null) {
                 addExtractionMessage(schema, MESSAGE, SchemaExtractorMessage.FunctionalityType.STRUCT, clazz.getFullName(), null, failedQueryBuilder,
-                        side + " properties for the class were checked using a limited sample (LIMIT " + limit + ").");
+                        direction == LinkedClassType.SOURCE ? "Outgoing properties for the class were checked using a limited sample."
+                                : "Incoming properties for the class were checked using a limited sample.")
+                        .setExtra("limit=" + limit);
             }
             return addPropertyNames(queryResponse.getResults(), request, schema);
         }
@@ -2549,8 +2553,9 @@ public class SchemaExtractor {
         List<String> instances = readInstances(sparqlEndpointProcessor.read(request, queryBuilder));
         if (instances == null) {
             SchemaExtractorMessage message = addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.STRUCT_INSTANCE, property.getPropertyName(), null,
-                    countedQueryBuilder, "Property " + (direction == LinkedClassType.SOURCE ? "subject" : "object") + " enumeration not successful. The instance-based fallback can not be used.");
-            message.setNote("Query " + query.name() + " failing, as well");
+                    countedQueryBuilder, direction == LinkedClassType.SOURCE ? "Property subject enumeration not successful. The instance-based fallback can not be used."
+                            : "Property object enumeration not successful. The instance-based fallback can not be used.");
+            message.setNote(direction == LinkedClassType.SOURCE ? "Query FIND_PROPERTY_SUBJECTS_INSTANCES failing, as well" : "Query FIND_PROPERTY_OBJECTS_INSTANCES failing, as well");
             return null;
         }
         instanceCounts = new LinkedHashMap<>();

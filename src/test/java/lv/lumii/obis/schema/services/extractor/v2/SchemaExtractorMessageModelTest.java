@@ -239,6 +239,9 @@ class SchemaExtractorMessageModelTest {
 
         assertThat(schema.getMessages()).filteredOn(message -> message.getMessage() != null && message.getMessage().startsWith("Found "))
                 .isNotEmpty().allMatch(message -> message.getMessageLevel() == NOTE && type(message).equals("STRUCT"));
+        // the number of the classes is in extra, the text is the same in every run (A is in the statistics, AB, B and Top are not)
+        assertThat(messages(schema, FIND_CLASSES)).extracting(SchemaExtractorMessage::getMessage, SchemaExtractorMessage::getExtra)
+                .containsExactly(tuple("Found more classes than FIND_CLASSES_WITH_INSTANCE_COUNT", "count=3"));
     }
 
     @Test
@@ -496,7 +499,7 @@ class SchemaExtractorMessageModelTest {
     }
 
     private String catalogueKey(SchemaExtractorMessage message) {
-        String text = message.getMessage() == null ? "" : message.getMessage().replaceAll("^Found \\d+ more", "Found N more").replaceAll("\\(LIMIT \\d+\\)", "(LIMIT N)");
+        String text = message.getMessage() == null ? "" : message.getMessage();
         // the LIMIT and IRI forms of FIND_CLASS_INSTANCES have their own query names; the catalogue lists them as FIND_CLASS_INSTANCES
         String queryName = message.getQueryName() == null ? "" : message.getQueryName().replaceAll("^FIND_CLASS_(IRI_)?INSTANCES_WITH_LIMIT$", "FIND_CLASS_INSTANCES");
         return queryName + " " + message.getMessageLevel() + " " + type(message) + " " + text;
