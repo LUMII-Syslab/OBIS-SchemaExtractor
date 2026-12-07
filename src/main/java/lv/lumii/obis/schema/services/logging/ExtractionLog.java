@@ -6,7 +6,6 @@ import ch.qos.logback.classic.sift.SiftingAppender;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.Appender;
 import ch.qos.logback.core.sift.AppenderTracker;
-import ch.qos.logback.core.spi.AbstractComponentTracker;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
@@ -93,43 +92,77 @@ public final class ExtractionLog implements AutoCloseable {
     }
 
     /**
-     * The FINALIZE_SESSION_MARKER only marks the nested file appender as finished; logback closes it later, when some
-     * other event reaches the SiftingAppender. Close it right away, so the file is released (e.g. can be moved on Windows)
-     * also when the server stays idle after the run.
+     * Stop this run's appender immediately even when Logback defers removal of its tracker entry.
+     * The FINALIZE_SESSION_MARKER only marks the nested file appender as finished, and logback removes finished appenders
+     * at most once a second, when some other event reaches the SiftingAppender. Stopping the appender releases the file
+     * right away (e.g. it can be moved on Windows), also when another run has just finished or the server stays idle.
+     * The stopped appender stays in the tracker until logback removes it; {@link #reserveUniqueLogName} does not reuse its name.
      */
     private void releaseLogFile() {
         try {
-            if (!(LoggerFactory.getILoggerFactory() instanceof LoggerContext loggerContext)) {
+            SiftingAppender siftingAppender = getSiftingAppender();
+            if (siftingAppender == null) {
                 return;
             }
-            Appender<ILoggingEvent> appender = loggerContext.getLogger(Logger.ROOT_LOGGER_NAME).getAppender(SIFTING_APPENDER_NAME);
-            if (appender instanceof SiftingAppender siftingAppender && siftingAppender.getAppenderTracker() != null) {
+            // the tracker is not thread-safe: logback uses it only while holding the SiftingAppender lock (doAppend is synchronized)
+            synchronized (siftingAppender) {
                 AppenderTracker<ILoggingEvent> tracker = siftingAppender.getAppenderTracker();
-                tracker.endOfLife(logName);
-                // only the finished (lingering) appenders and the ones idle for longer than the sift timeout are removed
-                tracker.removeStaleComponents(System.currentTimeMillis() + AbstractComponentTracker.LINGERING_TIMEOUT + 1);
+                Appender<ILoggingEvent> appender = tracker == null ? null : tracker.find(logName);
+                if (appender != null) {
+                    appender.stop();
+                }
             }
         } catch (RuntimeException e) {
             log.warn("Cannot close the schema extraction log file [ {} ]: {}", logName, e.getMessage());
         }
     }
 
+    @Nullable
+    private static SiftingAppender getSiftingAppender() {
+        if (!(LoggerFactory.getILoggerFactory() instanceof LoggerContext loggerContext)) {
+            return null;
+        }
+        Appender<ILoggingEvent> appender = loggerContext.getLogger(Logger.ROOT_LOGGER_NAME).getAppender(SIFTING_APPENDER_NAME);
+        return appender instanceof SiftingAppender siftingAppender ? siftingAppender : null;
+    }
+
     /**
-     * Normally the name itself is used. If a run with the same endpoint and graph, started in the same second, is still
-     * in progress in this application, a number is added: {@code <name>_2}, {@code <name>_3}, ...
-     * Existing files are not checked here - {@link ExtractionLogRollingPolicy} never writes into an existing file.
+     * Add a suffix when another run owns the key or its appender is still tracked by Logback: {@code <name>_2},
+     * {@code <name>_3}, ... (logback would give the stopped appender of a finished run to a new run with the same name).
+     * Existing files are handled separately by the rolling policy.
      */
     @Nonnull
     private static String reserveUniqueLogName(@Nonnull String baseName) {
-        if (ACTIVE_LOG_NAMES.add(baseName)) {
+        SiftingAppender siftingAppender = getSiftingAppender();
+        if (tryReserveLogName(baseName, siftingAppender)) {
             return baseName;
         }
         for (int number = 2; ; number++) {
             String candidate = baseName + "_" + number;
-            if (ACTIVE_LOG_NAMES.add(candidate)) {
+            if (tryReserveLogName(candidate, siftingAppender)) {
                 return candidate;
             }
         }
+    }
+
+    private static boolean tryReserveLogName(@Nonnull String name, @Nullable SiftingAppender siftingAppender) {
+        if (!ACTIVE_LOG_NAMES.add(name)) {
+            return false;
+        }
+        if (siftingAppender == null) {
+            return true;
+        }
+        boolean tracked;
+        // under the SiftingAppender lock, as in releaseLogFile
+        synchronized (siftingAppender) {
+            AppenderTracker<ILoggingEvent> tracker = siftingAppender.getAppenderTracker();
+            tracked = tracker != null && tracker.find(name) != null;
+        }
+        if (!tracked) {
+            return true;
+        }
+        ACTIVE_LOG_NAMES.remove(name);
+        return false;
     }
 
     /**
