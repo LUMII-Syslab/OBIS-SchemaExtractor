@@ -43,7 +43,11 @@ import java.util.concurrent.Executor;
  * In both cases this client peeks at a bounded prefix of the body and, if it starts with '{', supplies
  * {@code application/sparql-results+json}. In every other case the response is left unchanged, so Jena behaves exactly as
  * before (XML for a missing type, an error for an unusable one, e.g. an HTML error page). Responses with a Content-Type that
- * Jena can read are never touched. Jena still validates and parses the complete results.
+ * Jena can read are not changed. Jena still validates and parses the complete results.
+ * <p>
+ * An HTTP 200 response with Content-Length 0 or without Content-Length whose body is empty fails with
+ * {@link EmptyHttp200BodyException} (whatever its Content-Type): Jena would report a parse error, while the empty body can
+ * mean an empty answer (see {@code SparqlEndpointProcessor}, which checks it by an ASK).
  * <p>
  * Only SELECT (and ASK) results are supported: the sniffed type is a SPARQL results type, which would be wrong for
  * CONSTRUCT/DESCRIBE responses (JSON-LD also starts with '{'). Use this client only for {@code execSelect()} for now.
@@ -67,6 +71,14 @@ final class SparqlResponseHttpClient extends HttpClient {
 
     SparqlResponseHttpClient(HttpClient delegate) {
         this.delegate = delegate;
+    }
+
+    // Jena wraps the transport failures, keeping their causes
+    static boolean isEmptyHttp200Body(Throwable failure) {
+        for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            if (cause instanceof EmptyHttp200BodyException) return true;
+        }
+        return false;
     }
 
     @Override
@@ -108,14 +120,25 @@ final class SparqlResponseHttpClient extends HttpClient {
     private <T> HttpResponse<T> detectContentType(HttpResponse<T> response) throws IOException {
         String contentType = response.headers().firstValue("Content-Type").orElse("");
         if (response.statusCode() < 200 || response.statusCode() >= 300
-                || isReadableResultsType(contentType)
                 || !(response.body() instanceof InputStream)) return response;
+        boolean declaredReadable = isReadableResultsType(contentType);
+        // a 200 response with Content-Length 0 or without Content-Length (e.g. chunked) can have an empty body
+        boolean couldBeEmpty = response.statusCode() == 200
+                && response.headers().firstValueAsLong("Content-Length").orElse(0L) == 0L;
+        if (declaredReadable && !couldBeEmpty) return response;
 
-        BufferedInputStream input = new BufferedInputStream((InputStream) response.body(), PREFIX_LIMIT);
+        // a readable type only needs its first byte checked
+        int prefixLimit = declaredReadable ? 1 : PREFIX_LIMIT;
+        BufferedInputStream input = new BufferedInputStream((InputStream) response.body(), prefixLimit);
         boolean json;
         try {
-            input.mark(PREFIX_LIMIT);
+            input.mark(prefixLimit);
             int first = input.read();
+            if (couldBeEmpty && first == -1) throw new EmptyHttp200BodyException();
+            if (declaredReadable) {
+                input.reset();
+                return new Response<>(response, (T) input, response.headers());
+            }
             int examined = 1;
             if (first == 0xef) {
                 if (input.read() == 0xbb && input.read() == 0xbf) {

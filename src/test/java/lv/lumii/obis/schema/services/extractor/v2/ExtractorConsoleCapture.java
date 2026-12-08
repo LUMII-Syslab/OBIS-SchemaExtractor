@@ -9,17 +9,24 @@ import org.slf4j.LoggerFactory;
 import java.util.List;
 
 /**
- * Captures the console lines of the extractor (the SchemaExtractor logger, without the per entity detail lines) while it is open;
- * the tests log only warnings otherwise (logback-test.xml).
+ * Captures the console lines of the extractor (the SchemaExtractor logger, without the per entity detail lines, or the logger of the given
+ * class) at INFO while it is open; the tests log only warnings otherwise (logback-test.xml).
  */
 class ExtractorConsoleCapture implements AutoCloseable {
 
-    private final Logger logger = (Logger) LoggerFactory.getLogger(SchemaExtractor.class);
-    private final Level previousLevel = logger.getLevel();
-    private final boolean previousAdditive = logger.isAdditive();
+    private final Logger logger;
+    private final Level previousLevel;
+    private final boolean previousAdditive;
     private final ListAppender<ILoggingEvent> appender = new ListAppender<>();
 
     ExtractorConsoleCapture() {
+        this(SchemaExtractor.class);
+    }
+
+    ExtractorConsoleCapture(Class<?> loggerClass) {
+        logger = (Logger) LoggerFactory.getLogger(loggerClass);
+        previousLevel = logger.getLevel();
+        previousAdditive = logger.isAdditive();
         appender.start();
         logger.addAppender(appender);
         logger.setLevel(Level.INFO);

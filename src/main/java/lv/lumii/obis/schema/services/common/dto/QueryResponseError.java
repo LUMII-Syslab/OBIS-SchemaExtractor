@@ -9,6 +9,7 @@ public class QueryResponseError {
 
     public static final int NOT_ACCEPTABLE_CODE = 406;
     public static final String NOT_ACCEPTABLE_MSG = "Not Acceptable";
+    public static final String EMPTY_SELECT_RESPONSE_MSG = "Empty SELECT response body";
 
     private int errorStatusCode;
     private String responseMessage;

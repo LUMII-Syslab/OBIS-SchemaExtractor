@@ -26,7 +26,8 @@ import java.util.regex.Pattern;
 /**
  * A SPARQL endpoint (SPARQL protocol, GET and POST form requests) on a free local port, answering from an in-memory Jena model.
  * Selected queries can be made to fail (HTTP 500) or to return a fixed SPARQL JSON response; the decision is made by the query text,
- * so a retried query fails again. The endpoint health check query is always answered.
+ * so a retried query fails again. The endpoint health check query is always answered. ASK queries are answered too.
+ * Selected queries can get an HTTP 200 response with an empty body (Content-Length 0 or chunked) or their answer without Content-Length (chunked).
  */
 public class InMemorySparqlEndpoint implements AutoCloseable {
 
@@ -40,6 +41,9 @@ public class InMemorySparqlEndpoint implements AutoCloseable {
     private final List<String> executedQueries = Collections.synchronizedList(new ArrayList<>());
     private final Map<Predicate<String>, Long> delays = new LinkedHashMap<>();
     private final List<Predicate<String>> failingOnceQueries = new ArrayList<>();
+    // the queries answered with an empty HTTP 200 body: the Content-Type (null: none) and whether the response is chunked
+    private final Map<Predicate<String>, Map.Entry<String, Boolean>> emptyBodies = new LinkedHashMap<>();
+    private final List<Predicate<String>> chunkedQueries = new ArrayList<>();
     private final Map<Predicate<String>, List<Long>> successiveDelays = new LinkedHashMap<>();
     private final List<String> healthCheckQueries = Collections.synchronizedList(new ArrayList<>());
     // the Cache-Control request header of every request ("-" if none), with "health " or "query " in front
@@ -80,6 +84,18 @@ public class InMemorySparqlEndpoint implements AutoCloseable {
             times.add(time);
         }
         successiveDelays.put(query, times);
+        return this;
+    }
+
+    // the matching queries get an HTTP 200 response with an empty body: with Content-Length 0, or chunked (without Content-Length)
+    public InMemorySparqlEndpoint emptyBodyWhen(Predicate<String> query, String contentType, boolean chunked) {
+        emptyBodies.put(query, Map.entry(contentType == null ? "" : contentType, chunked));
+        return this;
+    }
+
+    // the matching queries get their answer chunked (without Content-Length)
+    public InMemorySparqlEndpoint chunkedWhen(Predicate<String> query) {
+        chunkedQueries.add(query);
         return this;
     }
 
@@ -136,6 +152,17 @@ public class InMemorySparqlEndpoint implements AutoCloseable {
                     send(exchange, 500, "text/plain", "query failure simulated by the test");
                     return;
                 }
+                for (Map.Entry<Predicate<String>, Map.Entry<String, Boolean>> emptyBody : emptyBodies.entrySet()) {
+                    if (emptyBody.getKey().test(query)) {
+                        if (!emptyBody.getValue().getKey().isEmpty()) {
+                            exchange.getResponseHeaders().set("Content-Type", emptyBody.getValue().getKey());
+                        }
+                        // 0: chunked, any length; -1: no body, Content-Length 0
+                        exchange.sendResponseHeaders(200, emptyBody.getValue().getValue() ? 0 : -1);
+                        exchange.getResponseBody().close();
+                        return;
+                    }
+                }
                 for (Map.Entry<Predicate<String>, String> fixedResponse : fixedResponses.entrySet()) {
                     if (fixedResponse.getKey().test(query)) {
                         send(exchange, 200, "application/sparql-results+json", fixedResponse.getValue());
@@ -147,10 +174,15 @@ public class InMemorySparqlEndpoint implements AutoCloseable {
             ByteArrayOutputStream body = new ByteArrayOutputStream();
             synchronized (model) {
                 try (QueryExecution execution = QueryExecutionFactory.create(parsedQuery, model)) {
-                    ResultSetFormatter.outputAsJSON(body, execution.execSelect());
+                    if (parsedQuery.isAskType()) {
+                        ResultSetFormatter.outputAsJSON(body, execution.execAsk());
+                    } else {
+                        ResultSetFormatter.outputAsJSON(body, execution.execSelect());
+                    }
                 }
             }
-            send(exchange, 200, "application/sparql-results+json", body.toString(StandardCharsets.UTF_8));
+            boolean chunked = !healthCheck && chunkedQueries.stream().anyMatch(rule -> rule.test(query));
+            send(exchange, 200, "application/sparql-results+json", body.toString(StandardCharsets.UTF_8), chunked);
         } catch (Exception e) {
             send(exchange, 500, "text/plain", String.valueOf(e.getMessage()));
         }
@@ -172,9 +204,13 @@ public class InMemorySparqlEndpoint implements AutoCloseable {
     }
 
     private static void send(HttpExchange exchange, int status, String contentType, String body) throws IOException {
+        send(exchange, status, contentType, body, false);
+    }
+
+    private static void send(HttpExchange exchange, int status, String contentType, String body, boolean chunked) throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().set("Content-Type", contentType);
-        exchange.sendResponseHeaders(status, bytes.length);
+        exchange.sendResponseHeaders(status, chunked ? 0 : bytes.length);
         try (OutputStream out = exchange.getResponseBody()) {
             out.write(bytes);
         }

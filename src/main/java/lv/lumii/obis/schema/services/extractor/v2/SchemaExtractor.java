@@ -12,6 +12,7 @@ import lv.lumii.obis.schema.services.SparqlEndpointException;
 import lv.lumii.obis.schema.services.common.SparqlEndpointProcessor;
 import lv.lumii.obis.schema.services.common.SparqlQueryBuilder;
 import lv.lumii.obis.schema.services.common.dto.QueryResponse;
+import lv.lumii.obis.schema.services.common.dto.QueryResponseError;
 import lv.lumii.obis.schema.services.common.dto.QueryResult;
 import lv.lumii.obis.schema.services.common.dto.QueryResultObject;
 import lv.lumii.obis.schema.services.extractor.dto.*;
@@ -83,6 +84,8 @@ public class SchemaExtractor {
     private static final long ESTIMATE_FAILURE_SECONDS = 45;
     // the message text of a cardinality set from a failed query (withdrawn by a class level counterexample, see clearCardinalityInferenceText)
     private static final String CARDINALITY_ESTIMATE_TEXT = "The cardinality has been set on the basis of the query failure";
+    // the same for a query whose last attempt answered with an empty HTTP 200 body (not confirmed as an empty answer by an ASK)
+    private static final String EMPTY_CARDINALITY_ESTIMATE_TEXT = "Cardinality estimate introduced on the basis of a failed empty response.";
     // the class based checks are restricted to the properties not handled by the property based check, if there are not more of them than this
     private static final int MAX_RESIDUAL_PROPERTIES = 10;
 
@@ -4524,8 +4527,13 @@ public class SchemaExtractor {
     private boolean reportCardinalityFailure(@Nonnull Schema schema, @Nonnull SchemaExtractorRequestDto request, @Nonnull String propertyName,
                                              @Nullable String contextClass, @Nonnull SparqlQueryBuilder queryBuilder, @Nonnull QueryResponse queryResponse) {
         boolean estimated = request.getEstimateCardinalities() && failedAfterLongAttempts(queryResponse);
-        addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY, propertyName, contextClass, queryBuilder,
-                estimated ? CARDINALITY_ESTIMATE_TEXT : null);
+        String estimateText = null;
+        if (estimated) {
+            boolean emptyResponse = queryResponse.getQueryResponseError() != null
+                    && QueryResponseError.EMPTY_SELECT_RESPONSE_MSG.equals(queryResponse.getQueryResponseError().getResponseMessage());
+            estimateText = emptyResponse ? EMPTY_CARDINALITY_ESTIMATE_TEXT : CARDINALITY_ESTIMATE_TEXT;
+        }
+        addExtractionMessage(schema, NOTE, SchemaExtractorMessage.FunctionalityType.CARDINALITY, propertyName, contextClass, queryBuilder, estimateText);
         return estimated;
     }
 
@@ -4536,7 +4544,7 @@ public class SchemaExtractor {
             SchemaExtractorMessage message = messages.get(i);
             if (message.getMessageLevel() == NOTE && message.getFunctionalityType() == SchemaExtractorMessage.FunctionalityType.CARDINALITY
                     && propertyName.equals(message.getEntity()) && message.getRelatedEntity() == null && query.name().equals(message.getQueryName())) {
-                if (CARDINALITY_ESTIMATE_TEXT.equals(message.getMessage())) {
+                if (CARDINALITY_ESTIMATE_TEXT.equals(message.getMessage()) || EMPTY_CARDINALITY_ESTIMATE_TEXT.equals(message.getMessage())) {
                     message.setMessage(null);
                 }
                 return;
