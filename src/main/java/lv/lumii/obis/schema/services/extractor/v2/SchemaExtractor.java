@@ -1632,7 +1632,7 @@ public class SchemaExtractor {
         boolean usableCounts = complete || (long) successful * 10 >= (long) instances.size() * 3;
         Long base = !complete && usableCounts ? (long) successful : null;
         counts.forEach((clazz, count) -> recordClassPropertyRelation(context, clazz, property.getPropertyName(), state,
-                usableCounts ? count : null, base, complete, base != null, usableCounts && estimatedClasses.contains(clazz)));
+                usableCounts ? count : null, base, complete, base != null, usableCounts && estimatedClasses.contains(clazz), true));
         if (complete) {
             state.complete = true;
             state.sourceClassCountsOK = state.missingCounts == 0 && state.pendingRefinements == 0 ? 3 : 2;
@@ -2224,13 +2224,13 @@ public class SchemaExtractor {
     // Keep discoveries in the canonical links until the added property has its own count-work state.
     private TripleCount recordClassPropertyRelation(ClassPropertyContext context, SchemaClass clazz, String name,
                                                      ClassPropertyState state, Long count, Long base, boolean replace, boolean refine) {
-        return recordClassPropertyRelation(context, clazz, name, state, count, base, replace, refine, false);
+        return recordClassPropertyRelation(context, clazz, name, state, count, base, replace, refine, false, false);
     }
 
-    // Carry imputed contributions separately from sampling and keep any exact count over an estimate.
+    // Store the sampling origin and imputed-count flag with the accepted count so a recount replaces them together.
     private TripleCount recordClassPropertyRelation(ClassPropertyContext context, SchemaClass clazz, String name,
                                                      ClassPropertyState state, Long count, Long base, boolean replace, boolean refine,
-                                                     boolean estimated) {
+                                                     boolean estimated, boolean sampledByProperty) {
         TripleCount relation = classPropertyLinks(context, clazz).get(name);
         if (relation == null) {
             relation = new TripleCount(null, null);
@@ -2242,6 +2242,7 @@ public class SchemaExtractor {
             if (state != null && relation.getTripleCount() == null) state.missingCounts--;
             relation.setTripleCount(count);
             relation.setTripleCountBase(base);
+            relation.setCountBaseSampleByProperty(sampledByProperty && base != null ? Boolean.TRUE : null);
             relation.setTripleCountEstimated(estimated ? Boolean.TRUE : null);
             if (replace && relation.isCountNeedsRefinement()) {
                 relation.setCountNeedsRefinement(false);
@@ -2334,6 +2335,7 @@ public class SchemaExtractor {
         SchemaExtractorClassNodeInfo info = new SchemaExtractorClassNodeInfo(clazz.getFullName(), count.getTripleCount(),
                 clazz.getClassificationProperty(), clazz.getIsLiteral());
         info.setTripleCountBase(count.getTripleCountBase());
+        info.setCountBaseSampleByProperty(count.getCountBaseSampleByProperty());
         info.setTripleCountEstimated(count.getTripleCountEstimated());
         if (context.target) property.getTargetClasses().add(info); else property.getSourceClasses().add(info);
     }
@@ -5008,6 +5010,7 @@ public class SchemaExtractor {
                                 internalDto.getMinInverseCardinality(), internalDto.getMinInverseCardinalityAssertionSize(), internalDto.getMaxInverseCardinality(), internalDto.getMaxInverseCardinalityAssertionSize(),
                                 internalDto.getImportanceIndex(), internalDto.getDataTypes());
                             details.setObjectTripleRatio(internalDto.getObjectTripleRatio());
+                            details.setCountBaseSampleByProperty(internalDto.getCountBaseSampleByProperty());
                             details.setTripleCountEstimated(internalDto.getTripleCountEstimated());
                             return details;
                         })
