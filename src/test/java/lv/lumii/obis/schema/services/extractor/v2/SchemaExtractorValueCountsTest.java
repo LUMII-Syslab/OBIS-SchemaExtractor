@@ -15,6 +15,8 @@ import org.apache.jena.vocabulary.RDF;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -258,6 +260,8 @@ class SchemaExtractorValueCountsTest {
 
         // A: the count 2 from a1, the base 1 (a1 is the only successfully checked instance): no estimate, the existence check
         assertSource(schema, "p", "A", 2L, 1L, null, 2L);
+        // the base counts the checked instances of the class A, not the subjects of p
+        assertThat(source(schema, "p", "A").getCountBaseSampleByProperty()).isNull();
         // B: the full source triple count 2: estimated 2 - 1
         assertSource(schema, "p", "B", 2L, null, 1L, 1L);
         assertThat(valueMessages(schema)).filteredOn(message -> message.toList().contains("COUNT_PROPERTY_URL_VALUES_FOR_SOURCE")).containsExactlyInAnyOrder(
@@ -266,21 +270,30 @@ class SchemaExtractorValueCountsTest {
         assertThat(executedChecks()).containsOnly("CHECK_PROPERTY_URL_VALUES_FOR_SOURCE");
     }
 
-    @Test
-    void partialCountOfASmallPropertyHasTheCheckedInstancesAsBase() {
+    @ParameterizedTest
+    @EnumSource(value = SchemaExtractorRequestDto.FineTuneTripleCountsMode.class, names = {"None", "CPRels"})
+    void partialCountOfASmallPropertyHasTheCheckedInstancesAsBase(SchemaExtractorRequestDto.FineTuneTripleCountsMode fineTune) {
         SchemaExtractorRequestDto request = request();
+        request.setFineTuneTripleCounts(fineTune);
         // the source classes of p: the property based query, the class based queries of A and all instance queries with a2 fail
         endpoint.failWhen(query -> query.contains(iri("p")) && query.contains("?class") && !isInstanceQuery(query));
         endpoint.failWhen(query -> isInstanceQuery(query) && query.contains(iri("a2")));
         endpoint.failWhen(query -> query.contains("GROUP BY ?property") && query.contains(iri("A")));
 
-        Schema schema = run("small-property-partial", request);
+        Schema schema = run("small-property-partial-" + fineTune, request);
 
-        // the subjects a1, a2, b2 of p, a1 and b2 checked: the count 2 (from a1) with the base 2
-        assertThat(source(schema, "p", "A")).extracting(SchemaPropertyLinkedClassDetails::getTripleCount, SchemaPropertyLinkedClassDetails::getTripleCountBase)
-                .containsExactly(2L, 2L);
-        assertThat(source(schema, "p", "B")).extracting(SchemaPropertyLinkedClassDetails::getTripleCount, SchemaPropertyLinkedClassDetails::getTripleCountBase)
-                .containsExactly(2L, null);
+        // the subjects a1, a2, b2 of p, a1 and b2 checked: the count 2 (from a1) with the base 2, a sample of the property subjects;
+        // CPRels recounts it (3), the recount has no base and so no sample mark
+        if (fineTune == SchemaExtractorRequestDto.FineTuneTripleCountsMode.None) {
+            assertThat(source(schema, "p", "A")).extracting(SchemaPropertyLinkedClassDetails::getTripleCount, SchemaPropertyLinkedClassDetails::getTripleCountBase,
+                    SchemaPropertyLinkedClassDetails::getCountBaseSampleByProperty).containsExactly(2L, 2L, Boolean.TRUE);
+        } else {
+            assertThat(source(schema, "p", "A")).extracting(SchemaPropertyLinkedClassDetails::getTripleCount, SchemaPropertyLinkedClassDetails::getTripleCountBase,
+                    SchemaPropertyLinkedClassDetails::getCountBaseSampleByProperty).containsExactly(3L, null, null);
+        }
+        // B: complete, no base
+        assertThat(source(schema, "p", "B")).extracting(SchemaPropertyLinkedClassDetails::getTripleCount, SchemaPropertyLinkedClassDetails::getTripleCountBase,
+                SchemaPropertyLinkedClassDetails::getCountBaseSampleByProperty).containsExactly(2L, null, null);
     }
 
     @Test
@@ -437,7 +450,7 @@ class SchemaExtractorValueCountsTest {
         schema.getProperties().stream().sorted(Comparator.comparing(SchemaProperty::getFullName)).forEach(property -> {
             lines.add(property.getFullName() + " " + property.getTripleCount() + " url=" + property.getObjectTripleCount() + " literal=" + property.getDataTripleCount());
             property.getSourceClasses().stream().sorted(Comparator.comparing(SchemaPropertyLinkedClassDetails::getClassFullName)).forEach(link -> lines.add("    source "
-                    + link.getClassFullName() + " " + link.getTripleCount() + "/" + link.getTripleCountBase() + " url=" + link.getObjectTripleCount()
+                    + link.getClassFullName() + " " + link.getTripleCount() + "/" + link.getTripleCountBase() + (link.getCountBaseSampleByProperty() != null ? " byProperty" : "") + " url=" + link.getObjectTripleCount()
                     + " literal=" + link.getDataTripleCount()));
         });
         schema.getMessages().stream().map(message -> message.getMessageLevel() + " " + message.getFunctionalityType() + " " + message.getEntity() + " "

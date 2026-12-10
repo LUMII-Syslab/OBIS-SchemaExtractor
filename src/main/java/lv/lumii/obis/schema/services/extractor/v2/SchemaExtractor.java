@@ -1803,13 +1803,14 @@ public class SchemaExtractor {
         boolean complete = coveredInstances.size() == instances.size();
         // the counts are used if at least 30% of the instances are covered by successful queries
         boolean countsUsable = complete || coveredInstances.size() * 10L >= instances.size() * 3L;
-        // a retained partial count has the number of successfully checked instances (also with empty answers) as its base
+        // a retained partial count has the number of successfully checked instances (also with empty answers) as its base, marked as a sample
+        // of the property subjects (objects)
         Long countBase = !complete && countsUsable ? (long) coveredInstances.size() : null;
         // an estimated count (a lower bound) is recounted like a partial count
         for (Map.Entry<SchemaClass, Long> classCount : classCounts.entrySet()) {
             boolean estimated = countsUsable && estimatedClasses.contains(classCount.getKey());
             addClassPropertyLink(classCount.getKey(), property.getPropertyName(), countsUsable ? classCount.getValue() : null, countBase, complete,
-                    !complete || estimated, estimated, direction);
+                    !complete || estimated, estimated, true, direction);
         }
         if (complete) {
             setPropertyQuality(property, direction, QUALITY_OK);
@@ -2222,6 +2223,7 @@ public class SchemaExtractor {
                                           @Nonnull LinkedClassType direction) {
         SchemaExtractorClassNodeInfo linkedClass = new SchemaExtractorClassNodeInfo(clazz.getFullName(), link.getTripleCount(), clazz.getClassificationProperty(), clazz.getIsLiteral());
         linkedClass.setTripleCountBase(link.getTripleCountBase());
+        linkedClass.setCountBaseSampleByProperty(link.getCountBaseSampleByProperty());
         linkedClass.setTripleCountEstimated(link.getTripleCountEstimated());
         getPropertyLinkedClasses(property, direction).add(linkedClass);
     }
@@ -2833,18 +2835,21 @@ public class SchemaExtractor {
     @Nonnull
     private TripleCount addClassPropertyLink(@Nonnull SchemaClass clazz, @Nonnull String propertyName, @Nullable Long count, @Nullable Long countBase,
                                              boolean replaceCount, boolean partialCount, @Nonnull LinkedClassType direction) {
-        return addClassPropertyLink(clazz, propertyName, count, countBase, replaceCount, partialCount, false, direction);
+        return addClassPropertyLink(clazz, propertyName, count, countBase, replaceCount, partialCount, false, false, direction);
     }
 
-    // An estimated count (a lower bound) does not replace an exact count (without a count base and not estimated)
+    // An estimated count (a lower bound) does not replace an exact count (without a count base and not estimated). sampledByProperty: the count
+    // base counts the checked property subjects (objects), otherwise the checked class instances; it is kept (as the base) with the count it came with
     @Nonnull
     private TripleCount addClassPropertyLink(@Nonnull SchemaClass clazz, @Nonnull String propertyName, @Nullable Long count, @Nullable Long countBase,
-                                             boolean replaceCount, boolean partialCount, boolean estimatedCount, @Nonnull LinkedClassType direction) {
+                                             boolean replaceCount, boolean partialCount, boolean estimatedCount, boolean sampledByProperty,
+                                             @Nonnull LinkedClassType direction) {
         TripleCount link = getClassPropertyLinks(clazz, direction).computeIfAbsent(propertyName, name -> new TripleCount(null, null));
         boolean replace = replaceCount && (!estimatedCount || link.getTripleCountBase() != null || isTrue(link.getTripleCountEstimated()));
         if (count != null && (replace || link.getTripleCount() == null)) {
             link.setTripleCount(count);
             link.setTripleCountBase(countBase);
+            link.setCountBaseSampleByProperty(sampledByProperty && countBase != null ? Boolean.TRUE : null);
             link.setPartialCount(partialCount);
             link.setTripleCountEstimated(estimatedCount ? Boolean.TRUE : null);
         }
@@ -5507,6 +5512,7 @@ public class SchemaExtractor {
                     internalDto.getMinInverseCardinality(), internalDto.getMinInverseCardinalityAssertionSize(), internalDto.getMaxInverseCardinality(), internalDto.getMaxInverseCardinalityAssertionSize(),
                     internalDto.getImportanceIndex(), internalDto.getDataTypes());
             details.setObjectTripleRatio(internalDto.getObjectTripleRatio());
+            details.setCountBaseSampleByProperty(internalDto.getCountBaseSampleByProperty());
             details.setTripleCountEstimated(internalDto.getTripleCountEstimated());
             linkedClasses.add(details);
         }

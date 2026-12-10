@@ -397,5 +397,7 @@ class SchemaExtractorClassPropertyChecksTest {
         assertThat(linkedClasses.get(0).getClassFullName()).isEqualTo(NS + localName);
         assertThat(linkedClasses.get(0).getTripleCount()).isEqualTo(tripleCount);
         assertThat(linkedClasses.get(0).getTripleCountBase()).isEqualTo(tripleCountBase);
+        // the bases here count class instances (class based instance checks, LIMIT), never the property subjects (objects)
+        assertThat(linkedClasses.get(0).getCountBaseSampleByProperty()).isNull();
     }
 }

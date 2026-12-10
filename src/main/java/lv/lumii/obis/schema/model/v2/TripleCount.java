@@ -10,6 +10,7 @@ public class TripleCount {
 
     private Long tripleCount;
     private Long tripleCountBase;
+    private Boolean countBaseSampleByProperty;
     private Boolean tripleCountEstimated;
 
     /**
