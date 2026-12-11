@@ -1,5 +1,6 @@
 package lv.lumii.obis.schema.services.common;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -43,6 +44,11 @@ public class SparqlEndpointProcessor {
     private static final int RETRY_COUNT = 2;
     private static final int FAST_QUERY_RETRY_SECONDS = 15;
     private static final long FAST_QUERY_RETRY_NANOS = Duration.ofSeconds(FAST_QUERY_RETRY_SECONDS).toNanos();
+    private static final int INSTANCE_BATCH_BLOCK_SIZE = 1000;
+    private static final int INSTANCE_BATCH_MIN_POSITIVE_COUNTS = 100;
+    private static final Set<String> INSTANCE_PROPERTY_BATCH_QUERIES = Set.of(
+            FIND_INSTANCE_OUTGOING_PROPERTIES.name(), FIND_INSTANCE_OUTGOING_PROPERTIES_DISTINCT.name(),
+            FIND_INSTANCE_INCOMING_PROPERTIES.name(), FIND_INSTANCE_INCOMING_PROPERTIES_DISTINCT.name());
     private static final long HEALTH_CHECK_TIMEOUT_SECONDS = 120L;
     private static final Set<Integer> GET_REJECTION_STATUS_CODES = Set.of(403, 405, 414, 431);
     private static final AtomicLong HEALTH_CHECK_SEQUENCE = new AtomicLong();
@@ -227,8 +233,9 @@ public class SparqlEndpointProcessor {
         List<QueryResult> queryResults = null;
         ResultSet resultSet;
         boolean healthCheck = ENDPOINT_HEALTH_CHECK.name().equals(queryName);
+        SparqlResponseHttpClient httpClient = new SparqlResponseHttpClient(HttpEnv.getHttpClient(request.getEndpointUrl(), null));
         QueryExecutionHTTP queryExecutor = getQueryExecutor(request.getEndpointUrl(), request.getGraphName(), sparqlQuery, request.isPostRequest(),
-                request.getAcceptHeaderForSparqlResults(), timeout, healthCheck);
+                request.getAcceptHeaderForSparqlResults(), timeout, healthCheck, httpClient);
         try {
             resultSet = queryExecutor.execSelect();
             if (attempt > 1) {
@@ -237,21 +244,40 @@ public class SparqlEndpointProcessor {
             queryResults = new ArrayList<>();
             if (resultSet != null) {
                 List<String> resultVariables = resultSet.getResultVars();
+                boolean checkBatchRows = INSTANCE_PROPERTY_BATCH_QUERIES.contains(queryName);
+                int blockRows = 0;
+                int positiveCounts = 0;
                 while (resultSet.hasNext()) {
-                    buildQueryResultObject(queryResults, resultVariables, resultSet.next());
+                    QuerySolution row = resultSet.next();
+                    if (checkBatchRows) {
+                        if (hasPositivePropertyCount(row)) positiveCounts++;
+                        if (++blockRows == INSTANCE_BATCH_BLOCK_SIZE) {
+                            if (positiveCounts < INSTANCE_BATCH_MIN_POSITIVE_COUNTS) {
+                                throw new InstanceBatchResponseException(positiveCounts);
+                            }
+                            blockRows = 0;
+                            positiveCounts = 0;
+                        }
+                    }
+                    buildQueryResultObject(queryResults, resultVariables, row);
                 }
             }
         } catch (Exception e) {
             long failedAttemptDurationNanos = System.nanoTime() - attemptStartNanos;
             // Keep retry and estimate timing tied to the SELECT attempt, before any ASK or health check.
             long failedAttemptSeconds = Duration.between(startTime, LocalDateTime.now()).getSeconds();
+            boolean batchRejected = e instanceof InstanceBatchResponseException;
+            if (batchRejected) {
+                try { httpClient.closeResponseBody(); }
+                catch (IOException closingFailure) { e.addSuppressed(closingFailure); }
+            }
             boolean emptyHttp200 = SparqlResponseHttpClient.isEmptyHttp200Body(e);
             if (emptyHttp200 && !emptyResponseSeen && confirmEmptySelectResponse(request, queryName, sparqlQuery, timeout, healthCheck)) {
                 response.setExecutionTime(Duration.between(startTime, LocalDateTime.now()).getSeconds());
                 response.setResults(new ArrayList<>());
                 return response;
             }
-            response.setShortestFailedAttemptDurationNanos(failedAttemptDurationNanos);
+            if (!batchRejected) response.setShortestFailedAttemptDurationNanos(failedAttemptDurationNanos);
             queryResults = null;
             int httpStatus = 0;
             if (emptyHttp200) {
@@ -269,13 +295,15 @@ public class SparqlEndpointProcessor {
                 if (withRetry) log.error("{}", certificateError);
             }
             String failureStatus = httpStatus > 0 ? "HTTP " + httpStatus : "no HTTP status, " + e.getClass().getSimpleName();
-            String loggedError = emptyHttp200 ? "Empty SELECT response body" : sparqlQuery.equals(loggedQuery) ? e.getMessage() : failureStatus;
+            String loggedError = emptyHttp200 ? "Empty SELECT response body"
+                    : batchRejected || sparqlQuery.equals(loggedQuery) ? e.getMessage() : failureStatus;
             String method = request.isPostRequest() ? "POST" : "GET";
             if (withRetry) {
                 log.error("SPARQL Endpoint Exception [{}] via {}: '{}'. This was attempt number {} for the query {}",
                         failureStatus, method, loggedError, attempt, queryName);
                 log.error("\n" + loggedQuery);
-                if (attempt < RETRY_COUNT) {
+                // A rejected batch goes straight to the caller's smaller-batch fallback.
+                if (attempt < RETRY_COUNT && !batchRejected) {
                     // A GET rejection warrants an immediate POST attempt regardless of the initial query duration.
                     boolean immediatePostRetry = !healthCheck && !request.isPostRequest()
                             && Boolean.TRUE.equals(request.getPostMethodAvailable()) && GET_REJECTION_STATUS_CODES.contains(httpStatus);
@@ -334,6 +362,22 @@ public class SparqlEndpointProcessor {
         return response;
     }
 
+    private boolean hasPositivePropertyCount(QuerySolution row) {
+        if (!row.contains("property") || !(row.get("instances") instanceof Literal count)) return false;
+        try {
+            return Long.parseLong(count.getString()) > 0;
+        } catch (NumberFormatException failure) {
+            return false;
+        }
+    }
+
+    private static final class InstanceBatchResponseException extends RuntimeException {
+        InstanceBatchResponseException(int positiveCounts) {
+            super("Instance batch result block had %d positive property counts in %d rows (minimum %d)"
+                    .formatted(positiveCounts, INSTANCE_BATCH_BLOCK_SIZE, INSTANCE_BATCH_MIN_POSITIVE_COUNTS));
+        }
+    }
+
     // An ASK can confirm that the SELECT had no rows but cannot recover an omitted result row.
     private boolean confirmEmptySelectResponse(SparqlEndpointConfig request, String queryName, String sparqlQuery,
                                               Long timeout, boolean healthCheck) {
@@ -357,8 +401,9 @@ public class SparqlEndpointProcessor {
             pattern.addElement(new ElementSubQuery(select));
             ask.setQueryPattern(pattern);
 
+            SparqlResponseHttpClient httpClient = new SparqlResponseHttpClient(HttpEnv.getHttpClient(request.getEndpointUrl(), null));
             try (QueryExecutionHTTP executor = getQueryExecutor(request.getEndpointUrl(), request.getGraphName(), ask.serialize(),
-                    request.isPostRequest(), request.getAcceptHeaderForSparqlResults(), timeout, healthCheck)) {
+                    request.isPostRequest(), request.getAcceptHeaderForSparqlResults(), timeout, healthCheck, httpClient)) {
                 if (executor.execAsk()) {
                     log.debug("ASK found rows for {} after an empty HTTP 200 response", queryName);
                     return false;
@@ -414,10 +459,11 @@ public class SparqlEndpointProcessor {
 
     // Recover missing or unusable result types while retaining Jena's client, connection pool and content negotiation.
     private QueryExecutionHTTP getQueryExecutor(@Nonnull String endpointUrl, @Nullable String graphName, @Nonnull String query, boolean isPostMethod,
-                                                @Nullable String acceptHeaderForSparqlResults, @Nullable Long timeout, boolean healthCheck) {
+                                                @Nullable String acceptHeaderForSparqlResults, @Nullable Long timeout, boolean healthCheck,
+                                                SparqlResponseHttpClient httpClient) {
 
         QueryExecutionHTTPBuilder builder = QueryExecutionHTTP.create().endpoint(endpointUrl).queryString(query)
-                .httpClient(new SparqlResponseHttpClient(HttpEnv.getHttpClient(endpointUrl, null)));
+                .httpClient(httpClient);
 
         // Apply HTTP cache controls only to health requests while preserving the shared client and regular-query headers.
         if (healthCheck) builder.httpHeader("Cache-Control", "no-cache, no-store");

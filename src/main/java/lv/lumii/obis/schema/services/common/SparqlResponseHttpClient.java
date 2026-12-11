@@ -31,9 +31,15 @@ import java.util.concurrent.Executor;
 final class SparqlResponseHttpClient extends HttpClient {
     private static final int PREFIX_LIMIT = 4096;
     private final HttpClient delegate;
+    private InputStream responseBody;
 
     SparqlResponseHttpClient(HttpClient delegate) {
         this.delegate = delegate;
+    }
+
+    // Close the stream exposed to Jena before it probes the body during cleanup.
+    void closeResponseBody() throws IOException {
+        if (responseBody != null) responseBody.close();
     }
 
     private static final class EmptyHttp200BodyException extends IOException {
@@ -84,10 +90,12 @@ final class SparqlResponseHttpClient extends HttpClient {
         boolean declaredReadable = declaredFormat != null && ResultSetReaderRegistry.isRegistered(declaredFormat);
         boolean couldBeEmpty = response.statusCode() == 200
                 && response.headers().firstValueAsLong("Content-Length").orElse(0L) == 0L;
+        responseBody = body;
         if (declaredReadable && !couldBeEmpty) return response;
 
         int prefixLimit = declaredReadable ? 1 : PREFIX_LIMIT;
         BufferedInputStream input = new BufferedInputStream(body, prefixLimit);
+        responseBody = input;
         String type;
         try {
             input.mark(prefixLimit);
